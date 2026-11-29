@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>void ist keine Fertigstellungsgarantie</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#faf9f7;--paper:#fff;--text:#202124;--muted:#62666d;--accent:#3559d8;--line:#dfe2e7;--code:#f2f3f5;--note:#eef2ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101216;--paper:#171a20;--text:#e8eaf0;--muted:#aeb3bf;--accent:#9aafff;--line:#343943;--code:#20242c;--note:#1d2744}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 56px}h1,h2{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.15;letter-spacing:-.025em}h1{font-size:clamp(2.5rem,7vw,4.6rem);margin:0 0 22px}h2{font-size:1.75rem;margin:2.8em 0 .7em}.subtitle{font-size:1.35rem;color:var(--muted);line-height:1.45}.meta{font:600 .82rem/1.5 system-ui,sans-serif;color:var(--muted);letter-spacing:.03em;text-transform:uppercase;margin:30px 0 46px}.lead{font-size:1.16rem}.callout{background:var(--note);border-left:4px solid var(--accent);padding:18px 22px;margin:28px 0}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em}p code,li code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{background:var(--code);border:1px solid var(--line);border-radius:12px;padding:20px;overflow:auto;line-height:1.55;font-size:.82rem}pre code{font-size:inherit}.mermaid{background:var(--paper);text-align:center}.fallback{color:var(--muted);font-size:.95rem}li{margin:.48em 0}hr{border:0;border-top:1px solid var(--line);margin:54px 0 28px}.footer-lines{font:0.88rem/1.55 system-ui,sans-serif;color:var(--muted)}.footer-lines p{margin:.45em 0}@media(max-width:600px){main{padding-top:42px}body{font-size:17px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><code>void</code> ist keine Fertigstellungsgarantie</h1>
+    <p class="subtitle">Wenn der Aufrufer wissen muss, wann ein Callback abgeschlossen ist, gehört diese Semantik in den Rückgabetyp.</p>
+    <p class="meta">TypeScript-API-Modellierung · TypeScript 7.0 · Tief · ~8 min</p>
+  </header>
+
+  <p class="lead">Nach dem Klick auf „Rechnung speichern“ erscheint sofort die Erfolgsmeldung. Sekunden später meldet das Monitoring einen unbehandelten Promise-Fehler. Der Hook für Nacharbeiten war als <code>(event) =&gt; void</code> typisiert, ein Consumer registrierte jedoch eine <code>async</code>-Funktion. TypeScript akzeptierte das. Der Dispatcher rief sie auf, verwarf ihr Promise und erklärte seine Arbeit für beendet.</p>
+
+  <h2>TL;DR</h2>
+  <p>Ein kontextueller Callback-Typ mit Rückgabe <code>void</code> verbietet keine Rückgabewerte. Er sagt dem Aufrufer, dass er den Rückgabewert ignoriert. Das ist für <code>forEach</code>-artige Benachrichtigungen praktisch, aber falsch, sobald Abschluss oder Fehler Teil des Protokolls sind. Modellierst du asynchrone Hooks, verlange <code>Promise&lt;void&gt;</code> und <code>await</code>e jedes Ergebnis. Muss ein Hook garantiert synchron bleiben, ist <code>undefined</code> die strengere Alternative.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest Funktionszuweisbarkeit, Promises und <code>async</code>/<code>await</code> kennen. Entscheidend sind das offizielle Kapitel <a href="https://www.typescriptlang.org/docs/handbook/2/functions.html#return-type-void">TypeScript: Return type <code>void</code></a>, die seit <a href="https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-1.html#easier-implicit-returns-for-undefined-returning-functions">TypeScript 5.1 vereinfachten <code>undefined</code>-Returns</a> und die <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/async_function">Laufzeitsemantik asynchroner Funktionen</a>. Versionsbezug ist TypeScript 7.0; die offizielle Download-Seite führt diese Version als aktuell.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p><code>() =&gt; void</code> beschreibt nicht die Implementierung, sondern die Nutzungsabsicht des Aufrufers. Eine Funktion, die <code>boolean</code>, ein Objekt oder ein Promise zurückgibt, kann als <code>() =&gt; void</code> verwendet werden; der sichtbare Rückgabewert wird zu <code>void</code>. Genau deshalb ist <code>items.forEach(item =&gt; target.push(item))</code> erlaubt, obwohl <code>push</code> eine Zahl liefert.</p>
+  <div class="callout"><strong>Die zentrale Entscheidung:</strong> Typisiere Callbacks nach ihrer Abschlusssemantik. „Fire and forget“, synchron abgeschlossen und asynchron abwartbar sind drei verschiedene Verträge.</div>
+
+  <h2>So macht man es falsch</h2>
+  <p>Diese Event-API wirkt harmlos. Der Typ lässt aber einen asynchronen Handler zu, während <code>emitSaved</code> kein Ergebnis einsammelt. Der Aufrufer kann weder warten noch einen Fehler behandeln.</p>
+  <pre><code>// save-events.ts – problematische, realistische API
+export type SaveEvent = {
+  invoiceId: string;
+  revision: number;
+};
+
+type SaveHandler = (event: SaveEvent) =&gt; void;
+const handlers = new Set&lt;SaveHandler&gt;();
+
+export function onSaved(handler: SaveHandler): () =&gt; void {
+  handlers.add(handler);
+  return () =&gt; handlers.delete(handler);
+}
+
+export function emitSaved(event: SaveEvent): void {
+  for (const handler of handlers) handler(event);
+}
+
+onSaved(async ({ invoiceId }) =&gt; {
+  const response = await fetch(`/api/audit/${invoiceId}`, {
+    method: "POST",
+  });
+  if (!response.ok) throw new Error("Audit fehlgeschlagen");
+});</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>Eine <code>async</code>-Funktion liefert bei jedem Aufruf ein Promise. Wirft sie nach einem <code>await</code>, wird dieses Promise abgelehnt. <code>emitSaved</code> beobachtet es nicht und kehrt synchron zurück. Im Browser kann deshalb ein <a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/unhandledrejection_event"><code>unhandledrejection</code>-Ereignis</a> entstehen; zugleich kann die Oberfläche bereits Erfolg anzeigen. Der Typfehler liegt nicht in der Zuweisbarkeit, sondern im falsch beschriebenen Protokoll.</p>
+  <p>Ein Linter gegen „misused promises“ kann einzelne Aufrufstellen finden, ersetzt aber keinen tragfähigen Bibliotheksvertrag. Neue Consumer, JavaScript-Aufrufer oder deaktivierte Regeln bleiben sonst eine offene Flanke.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p>Muss der Speichervorgang erst nach allen Hooks als abgeschlossen gelten, macht die API das Promise obligatorisch und reicht den Fehler zum Aufrufer weiter. Die sequenzielle Variante hält Reihenfolge und Abbruchpunkt eindeutig.</p>
+  <pre><code>// save-events.ts – vollständiger TypeScript-7.0-Ausschnitt
+export type SaveEvent = {
+  invoiceId: string;
+  revision: number;
+};
+
+type SaveHandler = (event: SaveEvent) =&gt; Promise&lt;void&gt;;
+const handlers = new Set&lt;SaveHandler&gt;();
+
+export function onSaved(handler: SaveHandler): () =&gt; void {
+  handlers.add(handler);
+  return () =&gt; handlers.delete(handler);
+}
+
+export async function emitSaved(event: SaveEvent): Promise&lt;void&gt; {
+  for (const handler of handlers) {
+    await handler(event);
+  }
+}
+
+onSaved(async ({ invoiceId }) =&gt; {
+  const response = await fetch(`/api/audit/${invoiceId}`, {
+    method: "POST",
+  });
+  if (!response.ok) throw new Error("Audit fehlgeschlagen");
+});
+
+await emitSaved({ invoiceId: "inv-42", revision: 7 });</code></pre>
+  <p>Der Preis ist sichtbar: Jeder Handler muss ein Promise liefern, und langsame Hooks verlängern die Operation. <code>await Promise.all([...handlers].map(h =&gt; h(event)))</code> ist eine Alternative, wenn Hooks unabhängig sind; sie verliert definierte Reihenfolge und startet alle Arbeiten auch dann, wenn eine scheitert. Soll die API dagegen ausschließlich synchrone Beobachter akzeptieren, nutze <code>(event) =&gt; undefined</code>. Seit TypeScript 5.1 dürfen solche Implementierungen ohne explizites <code>return</code> enden, während ein Promise oder anderer Wert nicht passt.</p>
+
+  <h2>Diagramm</h2>
+  <pre class="mermaid">flowchart TD
+    A[Dispatcher ruft Handler] --> B{Rückgabetyp der API}
+    B -- void --> C[Ergebnis wird verworfen]
+    B -- Promise void --> D[Dispatcher wartet]
+    C --> E[Fehler kann unbeobachtet bleiben]
+    D --> F[Abschluss oder Fehler wird propagiert]</pre>
+  <p class="fallback">Textliche Erklärung: Derselbe asynchrone Handler erzeugt ein Promise. Bei einem <code>void</code>-Vertrag wird es vom Dispatcher verworfen; bei einem <code>Promise&lt;void&gt;</code>-Vertrag wird sein Abschluss abgewartet und ein Fehler an den Aufrufer weitergereicht.</p>
+
+  <h2>Fallstricke am Rand</h2>
+  <ul>
+    <li>Annotierst du die Implementierung selbst mit <code>(): void</code>, darf sie keinen Wert zurückgeben. Die lockere Regel betrifft die Zuweisung zu einem kontextuellen <code>void</code>-Callback.</li>
+    <li><code>Promise.all</code> ordnet Ergebnisse nach Eingabe, aber Seiteneffekte laufen nebenläufig; ihre Reihenfolge ist nicht garantiert.</li>
+    <li>Echtes „fire and forget“ braucht trotzdem eine explizite Fehlerstrategie, etwa Logging über <code>void task().catch(report)</code>.</li>
+  </ul>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Kopiere die Fehlervariante für fünf bis zehn Minuten in ein TypeScript-7.0-Projekt mit <code>strict</code> und <code>noImplicitReturns</code>. Registriere einen <code>async</code>-Handler, der nach <code>await Promise.resolve()</code> wirft, und logge direkt nach <code>emitSaved</code>. Erwartung: Der Log erscheint zuerst, obwohl der Handler noch läuft. Ändere danach den Vertrag auf <code>Promise&lt;void&gt;</code> und warte <code>emitSaved</code> in <code>try/catch</code> ab; nun erreicht der Fehler kontrolliert den Aufrufer.</p>
+
+  <h2>Verwandte Themen</h2>
+  <ul>
+    <li><strong>Strikte Funktionsvarianz:</strong> Parameterpositionen entscheiden ebenfalls, welche Callback-Implementierungen sicher zuweisbar sind.</li>
+    <li><strong>AbortSignal:</strong> Abwartbare Hooks brauchen bei längerer Arbeit oft auch einen kooperativen Abbruchvertrag.</li>
+    <li><strong>Fehleraggregation:</strong> Parallele Hooks können mehrere Fehler produzieren; <code>Promise.allSettled</code> modelliert eine andere Fehlerpolitik.</li>
+    <li><strong>Idempotenz:</strong> Wiederholte Hooks dürfen bei Retries nicht unbemerkt doppelte Seiteneffekte erzeugen.</li>
+  </ul>
+
+  <h2>Quellen</h2>
+  <ul>
+    <li><a href="https://www.typescriptlang.org/docs/handbook/2/functions.html#return-type-void">TypeScript Handbook: Return type <code>void</code></a></li>
+    <li><a href="https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-1.html#easier-implicit-returns-for-undefined-returning-functions">TypeScript 5.1: Easier Implicit Returns for <code>undefined</code></a></li>
+    <li><a href="https://www.typescriptlang.org/download/">TypeScript: Download und aktuelle Version</a></li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/async_function">MDN: async function</a></li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Window/unhandledrejection_event">MDN: unhandledrejection event</a></li>
+    <li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage und CDN-Einbindung</a></li>
+  </ul>
+
+  <hr>
+  <div class="footer-lines">
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 29.11.2026 | void ist keine Fertigstellungsgarantie | TypeScript-API-Modellierung | Tief;</p>
+    <p>Bereich-Rotation: heute TypeScript-API-Modellierung → morgen z. B. Datenzugriff &amp; Race Conditions;</p>
+    <p>Unsicher geblieben: Ein vollständiger TypeScript-Compile war lokal ohne installierten Compiler nicht möglich.</p>
+  </div>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,securityLevel:"strict",theme:"neutral"});
+</script>
+</body>
+</html>
