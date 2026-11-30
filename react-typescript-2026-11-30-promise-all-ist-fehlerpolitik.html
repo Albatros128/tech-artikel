@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Promise.all ist eine Fehlerpolitik</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#faf9f7;--paper:#fff;--text:#202124;--muted:#62666d;--accent:#3559d8;--line:#dfe2e7;--code:#f2f3f5;--note:#eef2ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101216;--paper:#171a20;--text:#e8eaf0;--muted:#aeb3bf;--accent:#9aafff;--line:#343943;--code:#20242c;--note:#1d2744}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 56px}h1,h2{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.15;letter-spacing:-.025em}h1{font-size:clamp(2.5rem,7vw,4.6rem);margin:0 0 22px}h2{font-size:1.75rem;margin:2.8em 0 .7em}.subtitle{font-size:1.35rem;color:var(--muted);line-height:1.45}.meta{font:600 .82rem/1.5 system-ui,sans-serif;color:var(--muted);letter-spacing:.03em;text-transform:uppercase;margin:30px 0 46px}.lead{font-size:1.16rem}.callout{background:var(--note);border-left:4px solid var(--accent);padding:18px 22px;margin:28px 0}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em}p code,li code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{background:var(--code);border:1px solid var(--line);border-radius:12px;padding:20px;overflow:auto;line-height:1.55;font-size:.82rem}pre code{font-size:inherit}.mermaid{background:var(--paper);text-align:center}.fallback{color:var(--muted);font-size:.95rem}li{margin:.48em 0}hr{border:0;border-top:1px solid var(--line);margin:54px 0 28px}.footer-lines{font:0.88rem/1.55 system-ui,sans-serif;color:var(--muted)}.footer-lines p{margin:.45em 0}@media(max-width:600px){main{padding-top:42px}body{font-size:17px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><code>Promise.all</code> ist eine Fehlerpolitik</h1>
+    <p class="subtitle">Ob ein fehlgeschlagenes Widget das ganze Dashboard blockiert, entscheidet dein Promise-Kombinator.</p>
+    <p class="meta">Datenzugriff &amp; Fehlermodellierung · TypeScript 7.0 + ECMAScript Promises · Tief · ~8 min</p>
+  </header>
+
+  <p class="lead">Das Kunden-Dashboard lädt Profil, offene Rechnungen und Empfehlungen parallel. Der Empfehlungsdienst antwortet mit 503, obwohl Profil und Rechnungen verfügbar sind. Trotzdem sieht der Nutzer nur eine ganzseitige Fehlermeldung. Die drei Requests liefen korrekt parallel; falsch war die Annahme, dass Parallelität automatisch partielle Ergebnisse bedeutet.</p>
+
+  <h2>TL;DR</h2>
+  <p><code>Promise.all</code> erfüllt sich nur, wenn alle Eingaben erfüllt werden, und lehnt beim ersten Fehlergrund ab. Damit modelliert es atomaren Erfolg: Die Gesamtoperation ist ohne jedes Teilergebnis wertlos. Für unabhängige Dashboard-Bereiche ist häufig <code>Promise.allSettled</code> passender. Es liefert für jeden Request ein Ergebnisobjekt, das du in einen expliziten Panel-Zustand normalisierst. Die Wahl ist keine Performanceoptimierung, sondern eine fachliche Entscheidung über Fehlerisolierung.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest Promises, <code>async</code>/<code>await</code> und discriminated unions kennen. Primärquellen sind <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all"><code>Promise.all</code> auf MDN</a>, <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled"><code>Promise.allSettled</code> auf MDN</a> und die <a href="https://www.typescriptlang.org/download/">TypeScript-Downloadseite</a>. Sie führt TypeScript 7.0 als aktuelle Version. Die API-Funktionen im Code stehen für Clients, die ihre Antworten bereits zur Laufzeit validieren.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p>Ein Promise-Kombinator beschreibt nicht nur, wann weitergerechnet wird. Er verdichtet mehrere Fehlerdomänen zu einer neuen Fehlerdomäne. <code>Promise.all</code> sagt: „Diese Arbeiten bilden eine Transaktion aus Sicht des Aufrufers.“ <code>Promise.allSettled</code> sagt: „Jede Arbeit besitzt ein eigenständiges Ergebnis.“ Erst danach entscheidet die UI, welche Teile sichtbar bleiben.</p>
+  <div class="callout"><strong>Die zentrale Entscheidung:</strong> Verwende <code>Promise.all</code>, wenn jedes Teilergebnis Voraussetzung für den Gesamterfolg ist. Verwende getrennte Ergebnisse, wenn Teilausfälle fachlich darstellbar sind.</div>
+
+  <h2>So macht man es falsch</h2>
+  <p>Der folgende Loader ist syntaktisch sauber und startet alle Requests gleichzeitig. Sein einzelner <code>catch</code>-Pfad macht jedoch aus drei unabhängigen Panels einen gemeinsamen Ausfallbereich.</p>
+  <pre><code>// dashboard-loader.ts – Ausschnitt; Clients validieren ihre API-Antworten
+import {
+  getInvoices,
+  getProfile,
+  getRecommendations,
+  type Invoice,
+  type Profile,
+  type Recommendation,
+} from "./api-client";
+
+export type Dashboard = {
+  profile: Profile;
+  invoices: Invoice[];
+  recommendations: Recommendation[];
+};
+
+export async function loadDashboard(): Promise&lt;Dashboard&gt; {
+  const [profile, invoices, recommendations] = await Promise.all([
+    getProfile(),
+    getInvoices(),
+    getRecommendations(),
+  ]);
+
+  return { profile, invoices, recommendations };
+}
+
+// Ein 503 der Empfehlungen verwirft den Zugriff auf alle drei Werte.
+loadDashboard().catch(() =&gt; showFullPageError());</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>Laut MDN lehnt das von <code>Promise.all</code> gelieferte Promise ab, sobald eine Eingabe abgelehnt wird; der erste Ablehnungsgrund wird nach außen gegeben. Die übrigen Operationen werden dadurch nicht abgebrochen. Profil und Rechnungen können also erfolgreich fertig werden, doch der <code>await</code>-Ausdruck liefert kein Ergebnis-Tupel mehr. Der ganzseitige Fehler ist folglich keine unvermeidbare Promise-Eigenschaft, sondern die Konsequenz des gewählten Aggregatvertrags.</p>
+  <p>Ein <code>catch</code>, der leere Arrays einsetzt, löst das Problem ebenfalls nicht sauber. Dann sind „Dienst ausgefallen“ und „Dienst lieferte wirklich keine Einträge“ ununterscheidbar. Das erzeugt eine scheinbar gültige Oberfläche aus erfundenen Fachdaten.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p><code>Promise.allSettled</code> wartet, bis jede Eingabe erfüllt oder abgelehnt wurde, und bewahrt die Eingabereihenfolge. Eine kleine Normalisierung übersetzt den eingebauten Ergebnis-Typ in den UI-Vertrag. Danach muss kein Consumer mit beliebigem <code>reason: unknown</code> umgehen.</p>
+  <pre><code>// dashboard-loader.ts – verbesserter Ausschnitt
+import {
+  getInvoices,
+  getProfile,
+  getRecommendations,
+  type Invoice,
+  type Profile,
+  type Recommendation,
+} from "./api-client";
+
+type Panel&lt;T&gt; =
+  | { status: "ready"; data: T }
+  | { status: "failed"; error: Error };
+
+type DashboardState = {
+  profile: Panel&lt;Profile&gt;;
+  invoices: Panel&lt;Invoice[]&gt;;
+  recommendations: Panel&lt;Recommendation[]&gt;;
+};
+
+const asError = (reason: unknown): Error =&gt;
+  reason instanceof Error ? reason : new Error(String(reason));
+
+function toPanel&lt;T&gt;(result: PromiseSettledResult&lt;T&gt;): Panel&lt;T&gt; {
+  return result.status === "fulfilled"
+    ? { status: "ready", data: result.value }
+    : { status: "failed", error: asError(result.reason) };
+}
+
+export async function loadDashboard(): Promise&lt;DashboardState&gt; {
+  const [profile, invoices, recommendations] =
+    await Promise.allSettled([
+      getProfile(),
+      getInvoices(),
+      getRecommendations(),
+    ]);
+
+  return {
+    profile: toPanel(profile),
+    invoices: toPanel(invoices),
+    recommendations: toPanel(recommendations),
+  };
+}</code></pre>
+  <p>Der Trade-off ist zusätzliche UI-Komplexität: Jedes Panel braucht einen Fehlerzustand, Logging und gegebenenfalls Retry. Außerdem wartet der gemeinsame Loader auf den langsamsten Request. Soll jedes Panel sofort nach seinem Ergebnis rendern, sind getrennte Query-Zustände oder Suspense-Grenzen die passendere Alternative. Umgekehrt bleibt <code>Promise.all</code> richtig, wenn etwa Preis, Währung und Steuerregeln gemeinsam eine einzige belastbare Checkout-Summe bilden.</p>
+
+  <h2>Diagramm</h2>
+  <pre class="mermaid">flowchart TD
+    A[Dashboard startet] --> B[Profil]
+    A --> C[Rechnungen]
+    A --> D[Empfehlungen]
+    B --> E[allSettled ordnet jedes Ergebnis zu]
+    C --> E
+    D --> E
+    E --> F[Pro Panel ready oder failed]</pre>
+  <p class="fallback">Textliche Erklärung: Die drei Requests laufen unabhängig. <code>allSettled</code> sammelt jeden Ausgang und ordnet ihn anschließend einem eigenen Panel-Zustand zu, statt einen Teilausfall zum Gesamtausfall zu machen.</p>
+
+  <h2>Fallstricke am Rand</h2>
+  <ul>
+    <li><code>allSettled</code> bricht langsame Requests nicht ab; dafür braucht die API weiterhin <code>AbortSignal</code>.</li>
+    <li>Ein HTTP-Status 500 lehnt <code>fetch()</code> nicht automatisch ab. Der API-Client muss <code>response.ok</code> prüfen.</li>
+    <li>Partielle Daten dürfen nicht stillschweigend fachliche Invarianten verletzen; Fehlerisolierung braucht klare Panel-Grenzen.</li>
+  </ul>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Erzeuge in fünf bis zehn Minuten drei Promises: eines erfüllt sich sofort, eines lehnt nach 20 Millisekunden ab, eines erfüllt sich nach 40 Millisekunden. Beobachte zuerst <code>Promise.all</code>: Der <code>catch</code>-Pfad erhält nur den Fehler. Tausche anschließend gegen <code>Promise.allSettled</code>. Erwartung: Nach 40 Millisekunden enthält das Array zwei <code>fulfilled</code>- und ein <code>rejected</code>-Ergebnis in der ursprünglichen Eingabereihenfolge.</p>
+
+  <h2>Verwandte Themen</h2>
+  <ul>
+    <li><strong>Error Boundaries:</strong> Ihre Position sollte dieselben fachlichen Ausfallzonen wie der Datenvertrag widerspiegeln.</li>
+    <li><strong>Suspense-Grenzen:</strong> Sie steuern, welche unabhängigen Bereiche gemeinsam oder schrittweise sichtbar werden.</li>
+    <li><strong>Retry-Politik:</strong> Ein einzelnes fehlgeschlagenes Panel sollte nur seine eigene idempotente Operation wiederholen.</li>
+    <li><strong>Observability:</strong> Teilweise erfolgreiche Seiten dürfen Ausfälle nicht aus Monitoring und Logs verschwinden lassen.</li>
+  </ul>
+
+  <h2>Quellen</h2>
+  <ul>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/all">MDN: Promise.all()</a></li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Promise/allSettled">MDN: Promise.allSettled()</a></li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Response/ok">MDN: Response.ok</a></li>
+    <li><a href="https://www.typescriptlang.org/download/">TypeScript: Download und aktuelle Version</a></li>
+    <li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage und CDN-Einbindung</a></li>
+  </ul>
+
+  <hr>
+  <div class="footer-lines">
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 30.11.2026 | Promise.all ist eine Fehlerpolitik | Datenzugriff &amp; Fehlermodellierung | Tief;</p>
+    <p>Bereich-Rotation: heute Datenzugriff &amp; Fehlermodellierung → morgen z. B. React-Render-Verhalten;</p>
+    <p>Unsicher geblieben: Ein vollständiger TypeScript-Compile war lokal ohne installierten Compiler nicht möglich.</p>
+  </div>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,securityLevel:"strict",theme:"neutral"});
+</script>
+</body>
+</html>
