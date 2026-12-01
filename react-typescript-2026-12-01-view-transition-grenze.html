@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Eine ViewTransition-Grenze definiert visuelle Ownership</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#faf9f7;--paper:#fff;--text:#202124;--muted:#62666d;--accent:#3559d8;--line:#dfe2e7;--code:#f2f3f5;--note:#eef2ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101216;--paper:#171a20;--text:#e8eaf0;--muted:#aeb3bf;--accent:#9aafff;--line:#343943;--code:#20242c;--note:#1d2744}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 56px}h1,h2{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.15;letter-spacing:-.025em}h1{font-size:clamp(2.5rem,7vw,4.6rem);margin:0 0 22px}h2{font-size:1.75rem;margin:2.8em 0 .7em}.subtitle{font-size:1.35rem;color:var(--muted);line-height:1.45}.meta{font:600 .82rem/1.5 system-ui,sans-serif;color:var(--muted);letter-spacing:.03em;text-transform:uppercase;margin:30px 0 46px}.lead{font-size:1.16rem}.callout{background:var(--note);border-left:4px solid var(--accent);padding:18px 22px;margin:28px 0}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em}p code,li code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{background:var(--code);border:1px solid var(--line);border-radius:12px;padding:20px;overflow:auto;line-height:1.55;font-size:.82rem}pre code{font-size:inherit}.mermaid{background:var(--paper);text-align:center}.fallback{color:var(--muted);font-size:.95rem}li{margin:.48em 0}hr{border:0;border-top:1px solid var(--line);margin:54px 0 28px}.footer-lines{font:0.88rem/1.55 system-ui,sans-serif;color:var(--muted)}.footer-lines p{margin:.45em 0}@media(max-width:600px){main{padding-top:42px}body{font-size:17px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Eine <code>ViewTransition</code>-Grenze definiert visuelle Ownership</h1>
+    <p class="subtitle">Animiert werden sollte der fachlich wechselnde Bereich – nicht automatisch die ganze Seite.</p>
+    <p class="meta">React-Render-Verhalten · React 19.3 + TypeScript 7.0 · Tief · ~8 min</p>
+  </header>
+
+  <p class="lead">Beim Wechsel zwischen zwei Dokumenten blendet die Anwendung plötzlich Navigation, Verbindungsstatus und Toolbar mit aus und wieder ein. Funktional stimmt alles. Die neue Animation wirkt trotzdem wie ein kurzer Seiten-Reload, weil eine einzige <code>ViewTransition</code> den gesamten Workspace umschließt. Der Fehler liegt nicht in der Dauer oder im Easing, sondern in der gewählten Grenze.</p>
+
+  <h2>TL;DR</h2>
+  <p>React 19.3 stabilisiert <code>&lt;ViewTransition&gt;</code>. React versieht während einer aktivierten Transition den nächsten DOM-Knoten innerhalb dieser Grenze mit einem <code>view-transition-name</code>; die Web-Plattform erzeugt daraus alte und neue Snapshots. Eine breite Grenze macht daher einen breiten UI-Bereich zur visuellen Einheit. Platziere sie um den kleinsten fachlich zusammenhängenden Bereich, der sich als Ganzes verändern soll. Nutze <code>update="none"</code> zum bewussten Opt-out oder klassische CSS-Transitions für rein lokale Stiländerungen.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest React-State, Transitions und CSS-Animationen kennen. Relevant sind die offiziellen Seiten zu <a href="https://react.dev/reference/react/ViewTransition"><code>&lt;ViewTransition&gt;</code></a>, <a href="https://react.dev/reference/react/startTransition"><code>startTransition</code></a> und die <a href="https://react.dev/blog/2026/09/09/react-19-3">React-19.3-Release-Notes</a>. Für die Browsermechanik beschreibt MDN die <a href="https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API">View Transition API</a>. Der Code setzt React 19.3, TypeScript 7.0 und ein DOM-Ziel voraus.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p>Eine View-Transition-Grenze ist keine unsichtbare Animationsoption. Sie bestimmt, welcher Teil des DOM als zusammengehöriger visueller Zustand behandelt wird. Der Browser animiert nicht deine React-Komponenten, sondern Snapshot-Pseudo-Elemente der alten und neuen Darstellung. Je größer die Snapshot-Fläche, desto mehr unabhängige UI wird optisch an denselben Zustandswechsel gekoppelt.</p>
+  <div class="callout"><strong>Die zentrale Entscheidung:</strong> Lege die Grenze dort, wo sich die fachliche Bedeutung ändert – nicht dort, wo der JSX-Baum bequem zu umschließen ist.</div>
+
+  <h2>So macht man es falsch</h2>
+  <p>Hier soll nur der Dokumentinhalt wechseln. Die äußere Grenze macht aber <code>&lt;main&gt;</code> zum nächsten DOM-Knoten und damit den kompletten Workspace zum Kandidaten für einen gemeinsamen Cross-Fade.</p>
+  <pre><code>// Workspace.tsx – problematischer Ausschnitt
+import { startTransition, useState, ViewTransition } from "react";
+
+type Document = { id: string; title: string; body: string };
+type Props = { documents: readonly Document[] };
+
+export function Workspace({ documents }: Props) {
+  const [selectedId, setSelectedId] = useState(documents[0].id);
+  const selected = documents.find(item =&gt; item.id === selectedId)!;
+
+  return (
+    &lt;ViewTransition default="workspace-fade"&gt;
+      &lt;main className="workspace"&gt;
+        &lt;Sidebar
+          documents={documents}
+          selectedId={selectedId}
+          onSelect={id =&gt; startTransition(() =&gt; setSelectedId(id))}
+        /&gt;
+        &lt;DocumentPanel document={selected} /&gt;
+        &lt;ConnectionStatus /&gt;
+      &lt;/main&gt;
+    &lt;/ViewTransition&gt;
+  );
+}</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>React aktiviert View Transitions für Updates, die als Transition markiert sind, sowie unter anderem für Suspense-Reveals und <code>useDeferredValue</code>-Updates. Dabei setzt React den Namen nicht permanent, sondern nur für die beteiligte Animation auf den nächsten verschachtelten DOM-Knoten. Im Beispiel ist das <code>main</code>. Der Browser erstellt für diesen Bereich einen alten statischen und einen neuen Snapshot und legt die Transition-Pseudo-Elemente über die Seite.</p>
+  <p>Das beobachtbare Symptom ist ein zu großer Ausfall der visuellen Kontinuität: stabile Navigation und Statusanzeigen wirken, als gehörten sie zum Dokumentwechsel. Mehr CSS am selben Snapshot kann das kaschieren, ändert aber die falsche Ownership nicht.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p>Die Grenze wandert um das persistierende Dokument-Panel. Sidebar und Status bleiben echte, unveränderte DOM-Bereiche. Das Update wird weiterhin mit <code>startTransition</code> markiert, damit React die View Transition koordiniert; <code>document.startViewTransition()</code> wird nicht zusätzlich aufgerufen.</p>
+  <pre><code>// Workspace.tsx – verbesserter Ausschnitt
+import { startTransition, useState, ViewTransition } from "react";
+
+type Document = { id: string; title: string; body: string };
+type Props = { documents: readonly Document[] };
+
+export function Workspace({ documents }: Props) {
+  const [selectedId, setSelectedId] = useState(documents[0].id);
+  const selected = documents.find(item =&gt; item.id === selectedId)!;
+
+  return (
+    &lt;main className="workspace"&gt;
+      &lt;Sidebar
+        documents={documents}
+        selectedId={selectedId}
+        onSelect={id =&gt; startTransition(() =&gt; setSelectedId(id))}
+      /&gt;
+
+      &lt;ViewTransition update="document-swap"&gt;
+        &lt;DocumentPanel document={selected} /&gt;
+      &lt;/ViewTransition&gt;
+
+      &lt;ConnectionStatus /&gt;
+    &lt;/main&gt;
+  );
+}</code></pre>
+  <pre><code>/* app.css – View-Transition-Klasse, kein Komponenten-Selector */
+::view-transition-old(.document-swap) {
+  animation: 160ms ease-in both document-out;
+}
+
+::view-transition-new(.document-swap) {
+  animation: 220ms ease-out both document-in;
+}
+
+@keyframes document-out { to { opacity: 0; transform: translateY(-4px); } }
+@keyframes document-in { from { opacity: 0; transform: translateY(6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(.document-swap),
+  ::view-transition-new(.document-swap) { animation: none; }
+}</code></pre>
+  <p>Der Trade-off sind mehr Grenzen und eine bewusstere Zuordnung der Animationen. Zu kleine Grenzen können wiederum eine zusammengehörige Änderung zerlegen. Soll nur die Hover-Farbe eines Buttons weich wechseln, ist <code>transition: color</code> die einfachere Alternative. Für eine große bestehende Grenze kann ein inneres <code>&lt;ViewTransition update="none"&gt;</code> Teilbäume von Update-Animationen ausschließen.</p>
+
+  <h2>Diagramm</h2>
+  <pre class="mermaid">flowchart TD
+    A[startTransition markiert Update] --> B[React erkennt aktive Grenze]
+    B --> C[Nächster DOM-Knoten erhält Namen]
+    C --> D[Browser erzeugt alten und neuen Snapshot]
+    D --> E[CSS animiert nur das Dokument-Panel]</pre>
+  <p class="fallback">Textliche Erklärung: Das markierte State-Update aktiviert die React-Grenze. React ordnet sie dem nächsten DOM-Knoten zu; der Browser erzeugt daraus zwei Snapshot-Zustände. Weil die Grenze nur das Dokument-Panel umfasst, bleiben Sidebar und Status außerhalb der Animation.</p>
+
+  <h2>Fallstricke am Rand</h2>
+  <ul>
+    <li>Enter- und Exit-Animationen greifen nur, wenn <code>ViewTransition</code> vor dem ersten DOM-Knoten der betroffenen Komponente liegt.</li>
+    <li>Explizite <code>name</code>-Werte müssen gleichzeitig im gesamten sichtbaren Baum eindeutig sein.</li>
+    <li>Ein dazwischengeschobenes <code>flushSync</code> kann React laut Dokumentation dazu bringen, die View Transition zu überspringen.</li>
+  </ul>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Baue in zehn Minuten einen Workspace mit Sidebar, Dokument-Panel und tickendem Statuszähler. Lege die Grenze zuerst um <code>main</code> und wechsle das Dokument innerhalb von <code>startTransition</code>. Erwartung: Der gesamte Workspace beteiligt sich am Cross-Fade. Verschiebe anschließend die Grenze direkt um das Panel. Nun soll der Zähler während des Dokumentwechsels sichtbar stabil bleiben. Aktiviere zusätzlich „Bewegung reduzieren“ im Betriebssystem und prüfe den CSS-Opt-out.</p>
+
+  <h2>Verwandte Themen</h2>
+  <ul>
+    <li><strong>Suspense-Reveal:</strong> Die Position der Grenze entscheidet, ob Fallback und Inhalt als Update oder als Exit plus Enter erscheinen.</li>
+    <li><strong>Transition-Typen:</strong> <code>addTransitionType</code> kann Vorwärts- und Rückwärtsnavigation unterschiedlich klassifizieren.</li>
+    <li><strong>Shared-Element-Übergänge:</strong> Benannte Grenzen verbinden dasselbe fachliche Objekt zwischen zwei Positionen.</li>
+    <li><strong>Reduced Motion:</strong> Animationsdesign braucht eine gleichwertige, nicht animierte Darstellung.</li>
+  </ul>
+
+  <h2>Quellen</h2>
+  <ul>
+    <li><a href="https://react.dev/reference/react/ViewTransition">React: &lt;ViewTransition&gt;</a></li>
+    <li><a href="https://react.dev/reference/react/startTransition">React: startTransition</a></li>
+    <li><a href="https://react.dev/blog/2026/09/09/react-19-3">React 19.3 Release Notes</a></li>
+    <li><a href="https://react.dev/versions">React Versions</a></li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API">MDN: View Transition API</a></li>
+    <li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage und CDN-Einbindung</a></li>
+  </ul>
+
+  <hr>
+  <div class="footer-lines">
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 01.12.2026 | Eine ViewTransition-Grenze definiert visuelle Ownership | React-Render-Verhalten | Tief;</p>
+    <p>Bereich-Rotation: heute React-Render-Verhalten → morgen z. B. TypeScript-Typsystem;</p>
+    <p>Unsicher geblieben: Ein vollständiger TSX-Compile und visueller React-19.3-Browsertest waren lokal ohne installierte React-/TypeScript-Abhängigkeiten nicht möglich.</p>
+  </div>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,securityLevel:"strict",theme:"neutral"});
+</script>
+</body>
+</html>
