@@ -42,7 +42,7 @@
 
   <h2>So macht man es falsch</h2>
   <p>Der Ausschnitt ist realistisch für einen kleinen Client. Die Implementation braucht bereits Casts, weil <code>kind</code> und <code>value</code> als unabhängige Parameter ihre Korrelation nicht tragen. Der Wrapper entdeckt anschließend nur den letzten Overload:</p>
-  <pre><code>// bad.ts – vollständiger, kompilierbarer Ausschnitt
+  <pre><code>// bad.ts – vollständiger Ausschnitt
 type User = { id: string; name: string };
 type AuditEntry = { id: string; action: string };
 
@@ -77,7 +77,7 @@ traced("get-user", "u-42");</code></pre>
 
   <h2>So macht man es richtig mit Trade-offs</h2>
   <p>Das Kernprotokoll wird zu einer gewöhnlichen Funktion mit genau einer Signatur. Die Union bleibt vollständig transportierbar, und Narrowing verbindet Payload und Variante ohne Cast:</p>
-  <pre><code>// good.ts – vollständiger, kompilierbarer Ausschnitt
+  <pre><code>// good.ts – vollständiger Ausschnitt
 export type User = { id: string; name: string };
 export type AuditEntry = { id: string; action: string };
 
@@ -154,7 +154,7 @@ traced(execute)({ kind: "get-user", userId: "u-42" });</code></pre>
   <footer>
     <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 02.12.2026 | Überladungen sind kein transportierbares Protokoll | TypeScript-Typsystem &amp; API-Modellierung | Tief;</p>
     <p>Bereich-Rotation: heute TypeScript-Typsystem → morgen z. B. Datenzugriff &amp; Caching;</p>
-    <p>Unsicher geblieben: nichts.</p>
+    <p>Unsicher geblieben: Die TS-Ausschnitte konnten mangels lokalem TypeScript-Compiler nicht mit <code>tsc</code> ausgeführt werden.</p>
   </footer>
 </article>
 </body>
