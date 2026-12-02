@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Warum TypeScript-Overloads für direkte Aufrufe taugen, aber als transportierbares Command-Protokoll an Wrappern und Typreflexion scheitern.">
+  <title>Überladungen sind kein transportierbares Protokoll</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f7f5;--paper:#fff;--text:#242424;--muted:#686868;--line:#deded8;--accent:#315ca8;--code:#f1f3f5;--note:#eef4ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101214;--paper:#17191c;--text:#ececea;--muted:#aaacae;--line:#35383c;--accent:#95b5f0;--code:#202328;--note:#19263b}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}article{width:min(760px,calc(100% - 32px));margin:auto;padding:72px 0 48px}
+    h1,h2{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.16;letter-spacing:-.025em}h1{margin:0 0 18px;font-size:clamp(2.35rem,7vw,4.25rem)}h2{margin:2.75rem 0 .8rem;font-size:1.55rem}
+    .subtitle{font-size:1.28rem;line-height:1.5;color:var(--muted)}.meta{margin:24px 0 44px;color:var(--muted);font:.92rem/1.5 system-ui,sans-serif}p{margin:0 0 1.25rem}a{color:var(--accent);text-underline-offset:.16em}
+    code{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:.88em}:not(pre)>code{padding:.12em .32em;background:var(--code);border-radius:4px}pre{overflow:auto;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--code);font:14px/1.58 "SFMono-Regular",Consolas,"Liberation Mono",monospace}
+    .note{padding:18px 20px;border-left:4px solid var(--accent);background:var(--note)}ul{padding-left:1.25rem}li{margin:.55rem 0}.diagram{margin:28px 0;padding:22px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--paper)}figcaption{margin-top:14px;color:var(--muted);font:.9rem/1.55 system-ui,sans-serif}.fallback{color:var(--muted);font:.9rem/1.55 system-ui,sans-serif}
+    hr{margin:3.5rem 0 1.25rem;border:0;border-top:1px solid var(--line)}footer{color:var(--muted);font:.9rem/1.55 system-ui,sans-serif}footer p{margin:.35rem 0}@media(max-width:600px){article{padding-top:42px}pre{margin-left:-8px;margin-right:-8px}}
+  </style>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({startOnLoad:true,securityLevel:'strict',theme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'default'});
+  </script>
+</head>
+<body>
+<article>
+  <header>
+    <h1>Überladungen sind kein transportierbares Protokoll</h1>
+    <p class="subtitle">Was für direkte Aufrufe elegant wirkt, verliert beim Wrappen genau die Signaturen, die deine Middleware erhalten soll.</p>
+    <p class="meta">TypeScript-Typsystem &amp; API-Modellierung · TypeScript 7.0 · Tief · ~8 min</p>
+  </header>
+
+  <p>Ein Command-Client kann Benutzer laden oder Audit-Einträge auflisten. Direkt am Aufruf ist die überladene Funktion angenehm: String-ID hinein, <code>User</code> heraus; Limit hinein, Liste heraus. Dann soll ein Wrapper Laufzeit und Command-Namen protokollieren. Ausgerechnet <code>Parameters&lt;typeof execute&gt;</code> lässt nur noch den letzten Aufruf zu. Die API war ergonomisch, aber nicht als Wert weiterreichbar.</p>
+
+  <h2>TL;DR</h2>
+  <p>Overloads beschreiben mehrere Aufrufmöglichkeiten für Menschen und den Call-Site-Checker. Sie bilden kein verlustfrei reflektierbares Protokoll. Wenn eine API durch Logging, Retry, Tests oder Middleware wandern soll, modelliere ihren Kern als Funktion über ein diskriminiertes Command-Objekt und ein ebenso diskriminiertes Ergebnis. Eine überladene Komfortfassade darf darüberliegen – sie sollte nur nicht die Quelle der Wahrheit sein.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest Function Types, Unions und Narrowing kennen. Das <a href="https://www.typescriptlang.org/docs/handbook/2/functions.html#function-overloads">TypeScript-Handbook zu Function Overloads</a> erklärt, dass die Implementierungssignatur von außen unsichtbar ist. Die Abschnitte zu <a href="https://www.typescriptlang.org/docs/handbook/2/conditional-types.html#inferring-within-conditional-types"><code>infer</code> bei mehreren Signaturen</a> und <a href="https://www.typescriptlang.org/docs/handbook/utility-types.html#parameterstype"><code>Parameters</code></a> dokumentieren die Auswahl der letzten Signatur. Die Beispiele zielen auf TypeScript 7.0 mit <code>strict</code>, <code>noEmit</code> und <code>target: ES2022</code>.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p>Eine überladene Funktion hat zwei Gesichter. Beim Aufruf sucht TypeScript eine passende Overload-Signatur. Wird ihr Typ dagegen zerlegt, kann der Compiler keine allgemeine Overload-Auflösung aus hypothetischen Argumenten durchführen. Die Inferenz verwendet die letzte Signatur. Das ist keine Macke von <code>Parameters</code>, sondern eine Grenze des Modells.</p>
+  <p>Die Designfolge: Soll eine Operation selbst durch dein System reisen, müssen ihre Varianten Daten sein. Ein <code>kind</code>-Feld bleibt in einem Parameter-Tupel, einer Queue, einem Test-Doppel und einem Wrapper sichtbar. Overloads bleiben dagegen Metadaten am Funktionssymbol.</p>
+
+  <h2>So macht man es falsch</h2>
+  <p>Der Ausschnitt ist realistisch für einen kleinen Client. Die Implementation braucht bereits Casts, weil <code>kind</code> und <code>value</code> als unabhängige Parameter ihre Korrelation nicht tragen. Der Wrapper entdeckt anschließend nur den letzten Overload:</p>
+  <pre><code>// bad.ts – vollständiger, kompilierbarer Ausschnitt
+type User = { id: string; name: string };
+type AuditEntry = { id: string; action: string };
+
+declare function loadUser(id: string): Promise&lt;User&gt;;
+declare function loadAudit(limit: number): Promise&lt;AuditEntry[]&gt;;
+
+export function execute(kind: "get-user", id: string): Promise&lt;User&gt;;
+export function execute(kind: "list-audit", limit: number): Promise&lt;AuditEntry[]&gt;;
+export function execute(
+  kind: "get-user" | "list-audit",
+  value: string | number
+): Promise&lt;User | AuditEntry[]&gt; {
+  return kind === "get-user"
+    ? loadUser(value as string)
+    : loadAudit(value as number);
+}
+
+type Args = Parameters&lt;typeof execute&gt;;
+// [kind: "list-audit", limit: number]
+
+export function traced(...args: Args) {
+  console.info("command", args[0]);
+  return execute(...args);
+}
+
+// @ts-expect-error – der erste Overload ist im Wrapper verschwunden
+traced("get-user", "u-42");</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>Die letzte sichtbare Overload-Signatur ist <code>("list-audit", number)</code>. Die breitere Implementierung darunter zählt nicht: Laut Handbook ist sie von außen nicht aufrufbar. <code>Parameters</code> basiert auf Conditional-Type-Inferenz und extrahiert deshalb genau dieses letzte Tupel; <code>ReturnType</code> verhält sich entsprechend.</p>
+  <p>Beobachtbar wird der Schaden an Architekturgrenzen: Ein generischer Logger lehnt gültige Calls ab, ein Mock bildet nur eine Variante nach oder eine Registry braucht manuell gepflegte Sondertypen. Noch gefährlicher wäre ein Cast im Wrapper, denn er stellt nur die Ergonomie wieder her und entfernt die Prüfung, ob Argumente zusammengehören.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p>Das Kernprotokoll wird zu einer gewöhnlichen Funktion mit genau einer Signatur. Die Union bleibt vollständig transportierbar, und Narrowing verbindet Payload und Variante ohne Cast:</p>
+  <pre><code>// good.ts – vollständiger, kompilierbarer Ausschnitt
+export type User = { id: string; name: string };
+export type AuditEntry = { id: string; action: string };
+
+declare function loadUser(id: string): Promise&lt;User&gt;;
+declare function loadAudit(limit: number): Promise&lt;AuditEntry[]&gt;;
+
+export type Command =
+  | { kind: "get-user"; userId: string }
+  | { kind: "list-audit"; limit: number };
+
+export type CommandResult =
+  | { kind: "get-user"; value: User }
+  | { kind: "list-audit"; value: AuditEntry[] };
+
+export type Handler = (command: Command) =&gt; Promise&lt;CommandResult&gt;;
+
+export const execute: Handler = async command =&gt; {
+  switch (command.kind) {
+    case "get-user":
+      return { kind: command.kind, value: await loadUser(command.userId) };
+    case "list-audit":
+      return { kind: command.kind, value: await loadAudit(command.limit) };
+  }
+};
+
+export function traced(next: Handler): Handler {
+  return async command =&gt; {
+    console.info("command", command.kind);
+    return next(command);
+  };
+}
+
+traced(execute)({ kind: "get-user", userId: "u-42" });</code></pre>
+  <p>Der Preis ist sichtbar: Direkte Aufrufer müssen das Ergebnis über <code>kind</code> verengen, und die Objekte sind ausführlicher als zwei Argumente. Wenn eine API nur lokal und direkt aufgerufen wird, können Overloads die bessere Oberfläche sein. Bei gewünschter Präzision kannst du außerdem kleine Helfer wie <code>getUser(id)</code> über den Union-Kern legen. Entscheidend ist, dass Wrapper den Kernvertrag erhalten und nicht aus Overloads rekonstruieren müssen.</p>
+
+  <h2>Diagramm</h2>
+  <figure class="diagram">
+    <pre class="mermaid">flowchart TD
+      A[Mehrere Overloads] --> B[Direkter Aufruf]
+      A --> C[Parameters / ReturnType]
+      C --> D[Nur letzte Signatur]
+      E[Command-Union] --> F[Wrapper behält alle Varianten]</pre>
+    <figcaption>Overloads optimieren die Auswahl am direkten Call-Site. Die Command-Union macht Varianten dagegen zu Daten und übersteht dadurch Typreflexion und Weitergabe. Ohne JavaScript bleibt diese Beschreibung als lesbarer Fallback sichtbar.</figcaption>
+  </figure>
+
+  <h2>Fallstricke am Rand</h2>
+  <ul>
+    <li><strong>Runtime-Daten:</strong> Die Union validiert keine JSON-Payload. Externe Commands brauchen weiterhin eine Laufzeitprüfung.</li>
+    <li><strong>Ergebnis-Korrelation:</strong> Ein gemeinsamer Handler liefert eine Ergebnisunion. Komforthelfer können präzisere Rückgaben anbieten.</li>
+    <li><strong>Offenes Protokoll:</strong> Häufige Erweiterungen machen zentrale Switches teuer; dann kann eine typisierte Handler-Registry besser passen.</li>
+  </ul>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Kopiere <code>bad.ts</code> für fünf Minuten in den <a href="https://www.typescriptlang.org/play/">TypeScript Playground</a>. Fahre über <code>Args</code>, vertausche die Reihenfolge der beiden Overloads und beobachte, wie der Wrapper plötzlich die andere Variante akzeptiert. Ersetze danach die Funktion durch <code>Handler</code> aus <code>good.ts</code>. Erwartung: <code>Parameters&lt;Handler&gt;</code> enthält die vollständige <code>Command</code>-Union, und die Reihenfolge der Varianten ändert den Vertrag nicht.</p>
+
+  <h2>Verwandte Themen</h2>
+  <ul>
+    <li><strong>Discriminated Unions:</strong> Sie machen Protokollvarianten exhaustiv behandelbar.</li>
+    <li><strong>Handler-Maps:</strong> Sie verteilen eine geschlossene Union auf getrennte Implementierungen.</li>
+    <li><strong>Runtime-Validierung:</strong> Sie ergänzt den Compile-Time-Vertrag an Netzwerk- und Storage-Grenzen.</li>
+    <li><strong>Varianz von Callbacks:</strong> Sie entscheidet, welche Handler ein Wrapper sicher akzeptieren darf.</li>
+  </ul>
+
+  <h2>Quellen</h2>
+  <ul>
+    <li><a href="https://www.typescriptlang.org/docs/handbook/2/functions.html#function-overloads">TypeScript Handbook: Function Overloads</a> – Sichtbarkeit der Implementierungssignatur und Empfehlung für Union-Parameter.</li>
+    <li><a href="https://www.typescriptlang.org/docs/handbook/2/conditional-types.html#inferring-within-conditional-types">TypeScript Handbook: Inferring Within Conditional Types</a> – Inferenz aus der letzten Call-Signatur.</li>
+    <li><a href="https://www.typescriptlang.org/docs/handbook/utility-types.html#parameterstype">TypeScript Handbook: <code>Parameters&lt;Type&gt;</code></a> – Verhalten bei überladenen Funktionen.</li>
+    <li><a href="https://www.typescriptlang.org/download/">TypeScript: Download</a> – aktueller Versionsbezug 7.0.</li>
+    <li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage</a> – offizielle CDN-Einbindung für Mermaid 12.</li>
+  </ul>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 02.12.2026 | Überladungen sind kein transportierbares Protokoll | TypeScript-Typsystem &amp; API-Modellierung | Tief;</p>
+    <p>Bereich-Rotation: heute TypeScript-Typsystem → morgen z. B. Datenzugriff &amp; Caching;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</article>
+</body>
+</html>
