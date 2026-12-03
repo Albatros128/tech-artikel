@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Warum HTTP 304 keine neue Payload liefert und wie ein TypeScript-Client Revalidierung als Cache-Entscheidung modelliert.">
+  <title>304 ist keine neue Payload</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f7f5;--paper:#fff;--text:#242424;--muted:#686868;--line:#deded8;--accent:#315d86;--code:#f1f3f5;--note:#edf5f8}
+    @media(prefers-color-scheme:dark){:root{--bg:#101214;--paper:#17191c;--text:#ececea;--muted:#aaacae;--line:#35383c;--accent:#98c5e8;--code:#202328;--note:#182832}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}article{width:min(760px,calc(100% - 32px));margin:auto;padding:72px 0 48px}
+    h1,h2{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.16;letter-spacing:-.025em}h1{margin:0 0 18px;font-size:clamp(2.45rem,7vw,4.4rem)}h2{margin:2.75rem 0 .8rem;font-size:1.55rem}
+    .subtitle{font-size:1.28rem;line-height:1.5;color:var(--muted)}.meta{margin:24px 0 44px;color:var(--muted);font:.92rem/1.5 system-ui,sans-serif}.lead{font-size:1.08rem}p{margin:0 0 1.25rem}a{color:var(--accent);text-underline-offset:.16em}
+    code{font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace;font-size:.88em}:not(pre)>code{padding:.12em .32em;background:var(--code);border-radius:4px}pre{overflow:auto;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--code);font:14px/1.58 "SFMono-Regular",Consolas,"Liberation Mono",monospace}
+    .note{padding:18px 20px;border-left:4px solid var(--accent);background:var(--note)}ul{padding-left:1.25rem}li{margin:.55rem 0}.diagram{margin:28px 0;padding:22px;overflow:auto;border:1px solid var(--line);border-radius:10px;background:var(--paper)}figcaption{margin-top:14px;color:var(--muted);font:.9rem/1.55 system-ui,sans-serif}
+    hr{margin:3.5rem 0 1.25rem;border:0;border-top:1px solid var(--line)}footer{color:var(--muted);font:.9rem/1.55 system-ui,sans-serif}footer p{margin:.35rem 0}@media(max-width:600px){article{padding-top:42px}pre{margin-left:-8px;margin-right:-8px}}
+  </style>
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs';
+    mermaid.initialize({startOnLoad:true,securityLevel:'strict',theme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'default'});
+  </script>
+</head>
+<body>
+<article>
+  <header>
+    <h1>304 ist keine neue Payload</h1>
+    <p class="subtitle">Eine erfolgreiche Revalidierung aktualisiert den Cache, ohne einen neuen fachlichen Wert zu liefern.</p>
+    <p class="meta">Datenzugriff &amp; Caching · TypeScript 7.0 + Fetch API + HTTP Semantics · Tief · ~8 min</p>
+  </header>
+
+  <p class="lead">Der Produkt-Cache enthält Daten und einen ETag. Beim nächsten Öffnen sendet der Client <code>If-None-Match</code>; der Server antwortet korrekt mit <code>304 Not Modified</code>. Trotzdem zeigt die Oberfläche „Laden fehlgeschlagen“. Ein Entwickler entfernt die Fehlerprüfung – nun scheitert <code>response.json()</code> an einem leeren Body. Das Protokoll funktioniert. Falsch ist die Annahme, jede brauchbare Antwort müsse neue Daten enthalten.</p>
+
+  <h2>TL;DR</h2>
+  <p>Behandle <code>304</code> vor <code>response.ok</code> und vor jedem Body-Parser. Der Status bestätigt, dass die bereits gespeicherte Repräsentation weiterhin gültig ist; er transportiert selbst keinen Body. Aktualisiere Validierungsmetadaten, behalte den vorhandenen Wert und parse nur einen erfolgreichen <code>200</code>-Zweig. Wenn du keinen eigenen fachlichen Cache brauchst, überlasse diese Zusammenführung besser dem HTTP-Cache des Browsers.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest <code>fetch</code>, ETags und TypeScript-Unions kennen. Maßgeblich sind <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5">RFC 9110 zu 304</a>, die MDN-Seiten zu <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/If-None-Match"><code>If-None-Match</code></a>, <a href="https://developer.mozilla.org/en-US/docs/Web/API/Response/ok"><code>Response.ok</code></a> und den <a href="https://developer.mozilla.org/en-US/docs/Web/API/Request/cache">Fetch-Cache-Modi</a>. Das Beispiel zielt auf TypeScript 7.0 mit <code>strict</code>, <code>noEmit</code>, <code>target: ES2022</code> und <code>lib: ["ES2022", "DOM"]</code>.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p><code>304</code> ist eine Aussage über zwei Repräsentationen: die lokal gespeicherte und die aktuell ausgewählte auf dem Server. Stimmen ihre Validatoren überein, spart der Server die Übertragung. RFC 9110 formuliert deshalb nicht „hier ist dieselbe Antwort“, sondern sinngemäß „verwende deine gespeicherte Repräsentation wie den Inhalt einer 200-Antwort“.</p>
+  <div class="note"><strong>Die Designentscheidung:</strong> Der Cache-Eintrag besitzt den Wert. Die Revalidierungsantwort darf nur entscheiden, ob dieser Wert erhalten oder durch einen neuen ersetzt wird.</div>
+
+  <h2>So macht man es falsch</h2>
+  <p>Der folgende app-eigene Cache umgeht bewusst den Browser-Cache. Er behandelt jedoch jeden Status außerhalb 200–299 als Fehler. Genau das tut <code>Response.ok</code>: Für <code>304</code> ist es <code>false</code>.</p>
+  <pre><code>// bad.ts – Ausschnitt aus einem app-eigenen Cache
+type Cached&lt;T&gt; = { value: T; etag: string };
+
+export async function refresh&lt;T&gt;(
+  url: string,
+  cached: Cached&lt;T&gt;,
+): Promise&lt;T&gt; {
+  const response = await fetch(url, {
+    cache: "no-store",
+    headers: { "If-None-Match": cached.etag },
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`); // trifft auch 304
+  }
+
+  return response.json() as Promise&lt;T&gt;;
+}</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>Ein <code>304</code> gehört zur Klasse der Redirect-Statuscodes, nicht zu 200–299. Zugleich ist er für die Cache-Revalidierung ein positives Ergebnis. Eine globale Gleichung „<code>!ok</code> bedeutet gescheitert“ verliert diesen Kontext. Entfernst du nur die Prüfung, wird es nicht besser: Nach RFC 9110 endet eine 304-Antwort nach den Headern und kann keinen Inhalt oder Trailer enthalten. Der JSON-Parser hat also keine neue Repräsentation zu lesen.</p>
+  <p>Das sichtbare Symptom ist ein falscher Full-Page-Fehler trotz gültigem Cache. Weniger sichtbar ist ein Metadatenfehler: Wer den alten Wert zurückgibt, aber <code>validatedAt</code> nicht erneuert, startet womöglich sofort die nächste Revalidierung. Status, Wert und Frische müssen gemeinsam behandelt werden.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p>Der Rückgabetyp macht die beiden erfolgreichen Wege explizit. Die Parser-Funktion ist die Runtime-Grenze für neue JSON-Daten; der 304-Zweig braucht sie nicht.</p>
+  <pre><code>// cache.ts – vollständiger Ausschnitt
+export type Cached&lt;T&gt; = {
+  value: T;
+  etag: string;
+  validatedAt: number;
+};
+
+export type Revalidation&lt;T&gt; =
+  | { kind: "unchanged"; entry: Cached&lt;T&gt; }
+  | { kind: "updated"; entry: Cached&lt;T&gt; };
+
+export type Parser&lt;T&gt; = (input: unknown) =&gt; T;
+
+export async function revalidate&lt;T&gt;(
+  url: string,
+  current: Cached&lt;T&gt;,
+  parse: Parser&lt;T&gt;,
+): Promise&lt;Revalidation&lt;T&gt;&gt; {
+  const response = await fetch(url, {
+    cache: "no-store", // verhindert einen zweiten, browserinternen Cachepfad
+    headers: { "If-None-Match": current.etag },
+  });
+
+  if (response.status === 304) {
+    return {
+      kind: "unchanged",
+      entry: {
+        ...current,
+        etag: response.headers.get("ETag") ?? current.etag,
+        validatedAt: Date.now(),
+      },
+    };
+  }
+
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  const input: unknown = await response.json();
+  const etag = response.headers.get("ETag");
+  if (!etag) throw new Error("API liefert keinen ETag");
+
+  return {
+    kind: "updated",
+    entry: { value: parse(input), etag, validatedAt: Date.now() },
+  };
+}</code></pre>
+  <p>Das Muster lohnt sich, wenn dein Cache fachliche Metadaten, Persistenz oder eine eigene Frist besitzt. Es kostet jedoch Protokollcode und kann mit dem eingebauten HTTP-Cache konkurrieren. Für gewöhnliche GETs ist <code>fetch(url, { cache: "no-cache" })</code> oft die bessere Alternative: Der Browser revalidiert und liefert dir die zusammengeführte Repräsentation. Der manuelle Weg oben verwendet deshalb <code>no-store</code>, um die Verantwortlichkeiten zu trennen.</p>
+
+  <h2>Diagramm</h2>
+  <figure class="diagram">
+    <pre class="mermaid">flowchart TD
+      A[Cache-Wert plus ETag] --> B[GET plus If-None-Match]
+      B --> C{HTTP-Status}
+      C -->|304| D[Wert behalten, Frische erneuern]
+      C -->|200| E[JSON validieren, Wert ersetzen]</pre>
+    <figcaption>Der Server liefert bei 304 keinen Ersatzwert. Die Antwort steuert ausschließlich, welcher bereits vorhandene oder neu geladene Wert in den Cache gehört. Ohne JavaScript bleibt diese Ablaufbeschreibung lesbar.</figcaption>
+  </figure>
+
+  <h2>Fallstricke am Rand</h2>
+  <ul>
+    <li><strong>CORS:</strong> Cross-Origin-Clients brauchen für das Lesen von <code>ETag</code> ein passendes <code>Access-Control-Expose-Headers</code>; der bedingte Request kann außerdem einen Preflight auslösen.</li>
+    <li><strong>Fehlender Cache:</strong> Ohne gespeicherten Wert ist ein isolierter <code>304</code> nicht brauchbar. Client und Server haben dann einen verletzten Vertrag.</li>
+    <li><strong>Validatoren:</strong> Behandle ETags als undurchsichtige Strings; erfinde keine eigene Vergleichslogik.</li>
+  </ul>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Baue in fünf bis zehn Minuten einen kleinen Test mit zwei künstlichen Responses: <code>new Response(null, { status: 304 })</code> und <code>new Response('{"id":"p1"}', { status: 200 })</code>. Beobachte zuerst <code>ok</code> und <code>await text()</code>. Erwartung: 304 hat <code>ok === false</code> und einen leeren Text; 200 hat <code>ok === true</code> und die Payload. Führe beide anschließend durch eine ausgelagerte Statusentscheidung, bevor du JSON parst.</p>
+
+  <h2>Verwandte Themen</h2>
+  <ul>
+    <li><strong>Stale-while-revalidate:</strong> trennt sichtbaren Wert und Aktualisierungsversuch zeitlich.</li>
+    <li><strong>Cache-Key-Design:</strong> bestimmt, welche Repräsentation ein Validator überhaupt beschreibt.</li>
+    <li><strong>Runtime-Validierung:</strong> schützt nur den 200-Zweig vor untrusted JSON.</li>
+    <li><strong>Conditional Writes:</strong> nutzen mit <code>If-Match</code> denselben ETag für eine andere Garantie.</li>
+  </ul>
+
+  <h2>Quellen</h2>
+  <ul>
+    <li><a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5">RFC 9110, Abschnitt 15.4.5: 304 Not Modified</a> – Semantik, Header und fehlender Content.</li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Status/304">MDN: 304 Not Modified</a> – Browserorientierte Zusammenfassung.</li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/If-None-Match">MDN: If-None-Match</a> – bedingte GETs und ETag-Vergleich.</li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Response/ok">MDN: Response.ok</a> – wahr ausschließlich für 200–299.</li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Request/cache">MDN: Request.cache</a> – Verhalten der Fetch-Cache-Modi.</li>
+    <li><a href="https://www.typescriptlang.org/download/">TypeScript: Download</a> – aktueller Versionsbezug 7.0.</li>
+    <li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage</a> – offizielle CDN-Einbindung für Mermaid 12.</li>
+  </ul>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 03.12.2026 | 304 ist keine neue Payload | Datenzugriff &amp; Caching | Tief;</p>
+    <p>Bereich-Rotation: heute Datenzugriff &amp; Caching → morgen z. B. React-State-Modellierung;</p>
+    <p>Unsicher geblieben: Die TS-Ausschnitte konnten mangels lokalem TypeScript-Compiler nicht mit <code>tsc</code> ausgeführt werden.</p>
+  </footer>
+</article>
+</body>
+</html>
