@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Versteckt ist nicht unmounted</title>
+<meta name="description" content="Wann React Activity die richtige Grenze zwischen erhaltenem UI-State und pausierten Effects ist – und wann ein echtes Unmount ehrlicher bleibt.">
+<style>
+:root{color-scheme:light dark;--bg:#fbfbfa;--text:#242424;--muted:#686b70;--line:#dededb;--code:#f1f3f6;--accent:#315f72;--note:#f4f7f8}
+@media(prefers-color-scheme:dark){:root{--bg:#151716;--text:#e7e8e6;--muted:#a8aaa7;--line:#383b39;--code:#20272b;--accent:#9bcadf;--note:#1c2224}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:19px/1.75 Georgia,"Times New Roman",serif}main{width:min(740px,calc(100% - 36px));margin:auto;padding:72px 0 54px}h1,h2,.meta,footer{font-family:system-ui,sans-serif}h1{font-size:clamp(2.4rem,7vw,4rem);line-height:1.08;letter-spacing:-.045em;margin:0 0 22px}h2{font-size:1.65rem;line-height:1.3;margin:48px 0 16px}.subtitle{font-size:1.35rem;line-height:1.5;color:var(--muted)}.meta{font-size:.84rem;color:var(--muted);margin:20px 0 42px}p{margin:0 0 23px}a{color:var(--accent);text-underline-offset:3px}code{font:.85em ui-monospace,SFMono-Regular,Consolas,monospace}pre{overflow:auto;padding:22px;background:var(--code);border:1px solid var(--line);border-radius:10px;line-height:1.55}pre code{font-size:14px}figure{margin:28px 0;padding:20px;border:1px solid var(--line);border-radius:10px;overflow:auto;background:var(--note)}figcaption,footer{font-size:14px;line-height:1.6;color:var(--muted)}.mermaid{font-family:system-ui,sans-serif}.fallback{margin-top:14px}li{margin:10px 0}hr{border:0;border-top:1px solid var(--line);margin:50px 0 25px}footer p{margin:8px 0}@media(max-width:600px){main{padding-top:40px}body{font-size:18px}pre{padding:15px}}
+</style>
+<script type="module">
+import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs';
+mermaid.initialize({startOnLoad:true,theme:matchMedia('(prefers-color-scheme: dark)').matches?'dark':'default',securityLevel:'strict'});
+</script>
+</head>
+<body><main><article>
+<h1>Versteckt ist nicht unmounted</h1>
+<p class="subtitle"><code>&lt;Activity&gt;</code> macht State-Erhalt und Effect-Pause zu zwei getrennten Entscheidungen.</p>
+<p class="meta">04.12.2026 · React-State-Modellierung · React 19.3 (<code>&lt;Activity&gt;</code> seit 19.2) · Tief · ~8 min</p>
+
+<p>In einer Rechercheoberfläche wechselst du zwischen Ergebnisliste und Notiz-Editor. Nach dem Zurückwechseln ist der halbfertige Entwurf verschwunden, weil der Editor bedingt gerendert und damit unmounted wurde. Also lässt du beide Ansichten gemountet und blendest eine per CSS aus. Der Entwurf bleibt – aber die versteckte Ansicht hält weiterhin ihre Subscription offen und verarbeitet Updates, die niemand sieht.</p>
+
+<h2>TL;DR</h2>
+<p>Wenn eine Ansicht bald zurückkehren soll, ihren lokalen UI-State behalten, ihre Effects währenddessen aber stoppen soll, ist <code>&lt;Activity mode="hidden"&gt;</code> die passende Grenze. React 19.2 versteckt den DOM-Teilbaum mit <code>display: none</code>, bereinigt seine Effects und stellt beim Sichtbarwerden State und Effects wieder her. Ein echtes bedingtes Rendering bleibt richtig, wenn Wegnavigieren einen Reset bedeuten soll. Reines CSS-Verstecken ist nur dann ehrlich, wenn die Ansicht vollständig aktiv bleiben darf.</p>
+
+<h2>Prerequisites</h2>
+<p>Du solltest lokalen State, Effect-Setup und Cleanup sowie bedingtes Rendering kennen. Die Beispiele zielen auf das aktuelle <a href="https://react.dev/versions">React 19.3</a>; <code>Activity</code> wurde mit <a href="https://react.dev/blog/2025/10/01/react-19-2">React 19.2</a> eingeführt. Entscheidend sind die Referenz zu <a href="https://react.dev/reference/react/Activity"><code>&lt;Activity&gt;</code></a> und Reacts Modell zum <a href="https://react.dev/learn/preserving-and-resetting-state">Erhalten und Zurücksetzen von State</a>.</p>
+
+<h2>Der Aha-Effekt</h2>
+<p>„Unsichtbar“ ist kein einzelner Lebenszykluszustand. Bedingtes Rendering entfernt eine Komponente aus dem Baum: State und DOM verschwinden, Effects werden bereinigt. CSS hält die Komponente im Baum: State, DOM und Effects bleiben. <code>Activity</code> besetzt bewusst die Lücke dazwischen: Der DOM-Teilbaum und React-State bleiben erhalten, während React die Effects zerstört und später neu erzeugt. Versteckte Kinder können auf neue Props reagieren, aber mit niedrigerer Priorität als sichtbare Arbeit.</p>
+<p>Die Designfrage lautet daher nicht „Wie verstecke ich das Panel?“, sondern: „Welche Teile seiner Identität sollen die Abwesenheit überleben?“ Der Entwurf darf überleben; eine WebSocket-Subscription soll es meist nicht.</p>
+
+<h2>So macht man es falsch</h2>
+<p>Die folgende Variante unmountet den Editor bei jedem Tabwechsel. Der Effect räumt sauber auf, doch der lokale Entwurf wird ebenfalls verworfen:</p>
+<pre><code>// Workspace.tsx – ausführbarer Ausschnitt mit vereinfachtem Transport
+import { useEffect, useState, type ReactNode } from "react";
+
+type Panel = "results" | "notes";
+type Subscription = { close(): void };
+declare function subscribeToDocument(id: string): Subscription;
+
+function Notes({ documentId }: { documentId: string }) {
+  const [draft, setDraft] = useState("");
+
+  useEffect(() =&gt; {
+    const subscription = subscribeToDocument(documentId);
+    return () =&gt; subscription.close();
+  }, [documentId]);
+
+  return &lt;textarea value={draft} onChange={e =&gt; setDraft(e.target.value)} /&gt;;
+}
+
+export function Workspace({ documentId }: { documentId: string }) {
+  const [panel, setPanel] = useState&lt;Panel&gt;("results");
+  return (
+    &lt;&gt;
+      &lt;button onClick={() =&gt; setPanel("notes")}&gt;Notizen&lt;/button&gt;
+      {panel === "results" &amp;&amp; &lt;Results /&gt;}
+      {panel === "notes" &amp;&amp; &lt;Notes documentId={documentId} /&gt;}
+    &lt;/&gt;
+  );
+}
+
+declare function Results(): ReactNode;</code></pre>
+
+<h2>Warum ist das falsch?</h2>
+<p>Falsch ist nicht das Unmount selbst, sondern die unpassende Semantik. React bindet State an eine Position im Render-Baum und zerstört ihn, sobald diese Position entfernt wird. Der Tabwechsel ist hier jedoch nur eine temporäre Abwesenheit, kein neuer Notizkontext. Der Code modelliert deshalb versehentlich einen Reset.</p>
+<p>Die naheliegende Reparatur <code>hidden={panel !== "notes"}</code> dreht den Fehler um: Sie bewahrt zwar den Entwurf, lässt den Effect aber aktiv. Ob das problematisch ist, hängt von der Subscription ab; eine pauschale Performancebehauptung wäre unbelegt. Beobachtbar ist jedoch, dass Cleanup erst beim echten Unmount läuft.</p>
+
+<h2>So macht man es richtig mit Trade-offs</h2>
+<p>Rendere beide Arbeitsbereiche dauerhaft unter je einer Activity-Grenze. Damit werden State-Erhalt und aktive Seiteneffekte explizit:</p>
+<pre><code>// Workspace.tsx – ersetzt nur die Workspace-Komponente oben
+import { Activity, useState } from "react";
+
+type Panel = "results" | "notes";
+
+export function Workspace({ documentId }: { documentId: string }) {
+  const [panel, setPanel] = useState&lt;Panel&gt;("results");
+
+  return (
+    &lt;&gt;
+      &lt;button onClick={() =&gt; setPanel("results")}&gt;Ergebnisse&lt;/button&gt;
+      &lt;button onClick={() =&gt; setPanel("notes")}&gt;Notizen&lt;/button&gt;
+
+      &lt;Activity mode={panel === "results" ? "visible" : "hidden"}&gt;
+        &lt;Results /&gt;
+      &lt;/Activity&gt;
+      &lt;Activity mode={panel === "notes" ? "visible" : "hidden"}&gt;
+        &lt;Notes documentId={documentId} /&gt;
+      &lt;/Activity&gt;
+    &lt;/&gt;
+  );
+}</code></pre>
+<p>Der Preis ist bewusst: Versteckter State und DOM bleiben im Speicher; außerdem müssen Effects korrektes Cleanup besitzen und einen erneuten Start vertragen. Für große, selten wiederkehrende Teilbäume kann echtes Unmount günstiger sein – das solltest du mit dem React Profiler und Browser-Messungen prüfen. Muss ein Entwurf sogar Navigation oder Reload überstehen, ist angehobener State, ein externer Store oder persistenter Speicher die robustere Alternative.</p>
+
+<h2>Diagramm</h2>
+<figure>
+<pre class="mermaid">
+flowchart TD
+  A[Activity sichtbar] -->|mode hidden| B[State und DOM bleiben]
+  B --> C[Effects werden bereinigt]
+  C -->|mode visible| D[Effects starten neu]
+  A -->|bedingt entfernen| E[State wird verworfen]
+</pre>
+<figcaption>Die Activity-Grenze trennt Sichtbarkeit von Identität: Der versteckte Pfad pausiert Effects, der entfernte Pfad beendet den gesamten Teilbaum.</figcaption>
+<p class="fallback">Textfallback: Beim Verstecken bleiben State und DOM erhalten, während Effects bereinigt werden. Beim erneuten Anzeigen starten die Effects neu. Bedingtes Entfernen verwirft dagegen auch den State.</p>
+</figure>
+
+<h2>Fallstricke am Rand</h2>
+<ul>
+<li><strong>DOM-Effekte:</strong> Ein erhaltenes <code>&lt;video&gt;</code>, <code>&lt;audio&gt;</code> oder <code>&lt;iframe&gt;</code> kann trotz versteckter Activity eigenes Verhalten fortsetzen. Kapsle Start und Stopp in einen Effect mit Cleanup.</li>
+<li><strong>Kein Persistenzersatz:</strong> Activity überlebt weder einen Reload noch das tatsächliche Entfernen der Grenze.</li>
+<li><strong>Kein Geheimnisschutz:</strong> Versteckte Inhalte bleiben im DOM. Autorisierung gehört an die Daten- und Render-Grenze, nicht an <code>mode="hidden"</code>.</li>
+</ul>
+
+<h2>Selbst ausprobieren</h2>
+<p>Baue in fünf bis zehn Minuten einen Zähler mit <code>useState</code> und einen Effect, der Setup und Cleanup in die Konsole schreibt. Schalte dieselbe Komponente nacheinander per bedingtem Rendering, per <code>hidden</code>-Attribut und per <code>Activity</code>. Erwartung: Bedingtes Rendering setzt den Zähler zurück und bereinigt den Effect; CSS erhält beides; Activity erhält den Zähler, führt beim Verstecken Cleanup aus und startet den Effect beim Anzeigen neu.</p>
+
+<h2>Verwandte Themen</h2>
+<ul>
+<li><strong><code>key</code> als State-Grenze:</strong> die Gegenentscheidung, wenn eine fachlich neue Identität bewusst einen Reset verlangt.</li>
+<li><strong>State anheben:</strong> sinnvoll, wenn mehrere Ansichten denselben Entwurf besitzen oder ein echtes Unmount überleben muss.</li>
+<li><strong><code>useSyncExternalStore</code>:</strong> relevant, wenn der erhaltene Zustand außerhalb von React liegt und concurrent-sicher gelesen werden soll.</li>
+<li><strong>Strict Mode:</strong> deckt Effects auf, die Setup und Cleanup nicht symmetrisch behandeln.</li>
+</ul>
+
+<h2>Quellen</h2>
+<ul>
+<li><a href="https://react.dev/reference/react/Activity">React: <code>&lt;Activity&gt;</code></a> – Verhalten von <code>visible</code>/<code>hidden</code>, DOM-Erhalt und Effect-Cleanup.</li>
+<li><a href="https://react.dev/versions">React: Versions</a> – React 19.3 als aktueller Versionsbezug.</li>
+<li><a href="https://react.dev/blog/2025/10/01/react-19-2">React 19.2</a> – Einführung und Priorisierung versteckter Arbeit.</li>
+<li><a href="https://react.dev/learn/preserving-and-resetting-state">React: Preserving and Resetting State</a> – State als Eigenschaft einer Baumposition.</li>
+<li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage</a> – offizielle CDN-Einbindung der Version 12.</li>
+</ul>
+
+<hr>
+<footer>
+<p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 04.12.2026 | Versteckt ist nicht unmounted | React-State-Modellierung | Tief;</p>
+<p>Bereich-Rotation: heute React-State-Modellierung → morgen z. B. TypeScript-Typsystem;</p>
+<p>Unsicher geblieben: Die TSX-Ausschnitte konnten mangels lokalem React-/TypeScript-Setup nicht mit <code>tsc</code> ausgeführt werden.</p>
+</footer>
+</article></main></body>
+</html>
