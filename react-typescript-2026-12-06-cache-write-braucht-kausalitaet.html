@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Warum parallele Reads und Mutationen im React-Client eine kausale Commit-Regel statt Last-Response-Wins brauchen.">
+  <title>Ein Cache-Write braucht Kausalität, nicht Ankunftszeit</title>
+  <style>
+    :root { color-scheme:light dark; --bg:#f7f7f5; --paper:#fff; --text:#242424; --muted:#6b6b6b; --line:#deded8; --accent:#2457c5; --code:#f1f3f5; --note:#eef4ff; }
+    @media (prefers-color-scheme:dark) { :root { --bg:#101214; --paper:#17191c; --text:#ececea; --muted:#a9aaad; --line:#34373b; --accent:#8eb0ff; --code:#202328; --note:#19253a; } }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:18px/1.72 Georgia,"Times New Roman",serif; }
+    article { width:min(760px,calc(100% - 32px)); margin:0 auto; padding:72px 0 48px; }
+    h1,h2 { font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; line-height:1.16; letter-spacing:-.025em; }
+    h1 { margin:0 0 18px; font-size:clamp(2.45rem,7vw,4.5rem); }
+    h2 { margin:2.8rem 0 .8rem; font-size:1.55rem; }
+    .subtitle { font-size:1.28rem; color:var(--muted); line-height:1.5; }
+    .meta { margin:24px 0 44px; color:var(--muted); font:.92rem/1.5 system-ui,sans-serif; }
+    p { margin:0 0 1.25rem; }
+    a { color:var(--accent); text-underline-offset:.16em; }
+    code { font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace; font-size:.88em; }
+    :not(pre)>code { padding:.12em .32em; background:var(--code); border-radius:4px; }
+    pre { overflow:auto; padding:20px; border:1px solid var(--line); border-radius:10px; background:var(--code); font:15px/1.55 "SFMono-Regular",Consolas,"Liberation Mono",monospace; }
+    .note { padding:18px 20px; border-left:4px solid var(--accent); background:var(--note); }
+    ul { padding-left:1.25rem; } li { margin:.55rem 0; }
+    .diagram { margin:28px 0; padding:22px; overflow:auto; border:1px solid var(--line); border-radius:10px; background:var(--paper); }
+    .fallback { color:var(--muted); font:.9rem/1.5 system-ui,sans-serif; }
+    hr { margin:3.5rem 0 1.25rem; border:0; border-top:1px solid var(--line); }
+    footer { color:var(--muted); font:.9rem/1.55 system-ui,sans-serif; } footer p { margin:.35rem 0; }
+    @media (max-width:600px) { article{padding-top:42px} pre{margin-left:-8px;margin-right:-8px} }
+  </style>
+</head>
+<body>
+<article>
+  <header>
+    <h1>Ein Cache-Write braucht Kausalität, nicht Ankunftszeit</h1>
+    <p class="subtitle">Ein alter Hintergrund-Read darf einen neueren Save-Erfolg nicht überschreiben – auch wenn seine Antwort zuletzt eintrifft.</p>
+    <p class="meta">Datenzugriff &amp; Race Conditions · React 19.3 + TypeScript 7.0 / Fetch API · Tief · ~9 min</p>
+  </header>
+
+  <p>Die Einstellungsseite lädt im Hintergrund das Profil neu. Während dieser GET noch läuft, änderst du den Anzeigenamen und speicherst. Der PUT antwortet zuerst, die UI zeigt den neuen Namen – bis der ältere GET ankommt und den Cache wieder auf den vorherigen Stand setzt. Beide Antworten waren technisch erfolgreich. Falsch war nur die Regel, nach der sie sichtbaren Zustand schreiben durften.</p>
+
+  <h2>TL;DR</h2>
+  <p>„Letzte Antwort gewinnt“ verwechselt Ankunftsreihenfolge mit Kausalität. Halte pro Ressource eine monotone Generation: Jeder schreibende Vorgang erhöht sie; Reads merken sich ihre Startgeneration und dürfen nur committen, solange sie unverändert ist. Diese Regel schützt den Client-Cache. Sie ersetzt weder Server-Concurrency-Control noch eine Datenbibliothek.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest <a href="https://react.dev/reference/react/useRef">Refs als renderunabhängigen, über Render hinweg stabilen Speicher</a>, asynchrone Event-Handler und <a href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch">Fetch samt expliziter Prüfung von <code>response.ok</code></a> kennen. Der Versionsbezug folgt den offiziellen Seiten zu <a href="https://react.dev/versions">React 19.3</a> und <a href="https://www.typescriptlang.org/download/">TypeScript 7.0</a>.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p>Ein Request besitzt nicht deshalb Schreibrecht, weil er zuletzt fertig wird. Er darf nur den Zustand fortschreiben, von dem er logisch ausgegangen ist. Ein GET, der vor einem PUT begann, kennt dessen Änderung nicht. Seine spätere Antwort ist deshalb kausal älter, obwohl sie zeitlich jünger ankommt. Die Generation ist kein Server-Zeitstempel, sondern ein lokaler Nachweis: „Seit meinem Start hat hier keine Mutation begonnen.“</p>
+
+  <h2>So macht man es falsch</h2>
+  <p>Die folgende Variante ist kein Strohmann: Initiales Laden, manuelles Aktualisieren und Speichern teilen sich denselben State. Jeder erfolgreiche Request schreibt jedoch ungeprüft.</p>
+  <pre><code>// ProfileSettings.tsx – fehlerhafter relevanter Ausschnitt
+import { useEffect, useState } from "react";
+
+type Profile = { id: string; displayName: string };
+
+async function readProfile(id: string): Promise&lt;Profile&gt; {
+  const response = await fetch(`/api/profiles/${id}`);
+  if (!response.ok) throw new Error(`GET: HTTP ${response.status}`);
+  return response.json() as Promise&lt;Profile&gt;; // Runtime-Validierung gekürzt
+}
+
+async function saveProfile(profile: Profile): Promise&lt;Profile&gt; {
+  const response = await fetch(`/api/profiles/${profile.id}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(profile),
+  });
+  if (!response.ok) throw new Error(`PUT: HTTP ${response.status}`);
+  return response.json() as Promise&lt;Profile&gt;;
+}
+
+export function ProfileSettings({ id }: { id: string }) {
+  const [profile, setProfile] = useState&lt;Profile | null&gt;(null);
+
+  useEffect(() =&gt; { void readProfile(id).then(setProfile); }, [id]);
+
+  async function handleSave(draft: Profile) {
+    setProfile(await saveProfile(draft));
+  }
+
+  // Formular und Refresh-Button gekürzt
+  return &lt;p&gt;{profile?.displayName ?? "Lädt …"}&lt;/p&gt;;
+}</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>React führt Promise-Ergebnisse nicht nach fachlicher Herkunft zusammen. Ein früher gestarteter GET und ein später gestarteter PUT besitzen zwei unabhängige Fortsetzungen; jede kann <code>setProfile</code> aufrufen. Abbrechen allein genügt hier nicht: Der Read kann bereits beantwortet sein und noch JSON dekodieren, oder die Aktualisierung stammt aus einer API ohne <code>AbortSignal</code>. Beobachtbar ist ein kurzer korrekter Save-Erfolg, gefolgt von scheinbarem Zurückspringen.</p>
+  <p>Eine Request-ID pro Aufruf löst nur „neuester Start gewinnt“. Für diese Ressource ist die stärkere Aussage entscheidend: Jede Mutation entwertet alle davor begonnenen Reads. Genau das bildet eine gemeinsame Generation ab.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p>Der sichtbare Wert bleibt State; die reine Koordinationsnummer liegt in einem Ref. Laut React löst das Ändern von <code>ref.current</code> keinen Render aus – passend, weil die Nummer selbst nicht angezeigt wird.</p>
+  <pre><code>// ProfileSettings.tsx – verbesserter relevanter Ausschnitt
+import { useCallback, useEffect, useRef, useState } from "react";
+
+type Profile = { id: string; displayName: string };
+type Status =
+  | { kind: "loading" }
+  | { kind: "ready"; profile: Profile }
+  | { kind: "error"; message: string };
+
+// readProfile und saveProfile wie oben
+export function ProfileSettings({ id }: { id: string }) {
+  const [status, setStatus] = useState&lt;Status&gt;({ kind: "loading" });
+  const generation = useRef(0);
+
+  const refresh = useCallback(async () =&gt; {
+    const startedIn = generation.current;
+    try {
+      const loaded = await readProfile(id);
+      if (startedIn === generation.current) {
+        setStatus({ kind: "ready", profile: loaded });
+      }
+    } catch (error: unknown) {
+      if (startedIn === generation.current) {
+        setStatus({ kind: "error", message: String(error) });
+      }
+    }
+  }, [id]);
+
+  useEffect(() =&gt; {
+    ++generation.current; // eine neue ID entwertet die alte Ressource
+    void refresh();
+  }, [refresh]);
+
+  async function handleSave(draft: Profile) {
+    const ownGeneration = ++generation.current;
+    try {
+      const saved = await saveProfile(draft);
+      if (ownGeneration === generation.current) {
+        setStatus({ kind: "ready", profile: saved });
+      }
+    } catch (error: unknown) {
+      if (ownGeneration === generation.current) {
+        setStatus({ kind: "error", message: String(error) });
+        void refresh(); // neue, nicht entwertete Server-Sicht laden
+      }
+    }
+  }
+
+  // Formular gekürzt; handleSave wird beim Submit aufgerufen
+  return &lt;p&gt;{status.kind === "ready"
+    ? status.profile.displayName
+    : status.kind === "error" ? status.message : "Lädt …"}&lt;/p&gt;;
+}</code></pre>
+  <p>Der Trade-off ist explizite Koordination: Jeder Commit-Pfad muss denselben Guard verwenden. Bei vielen Komponenten ist ein Query-Cache mit dokumentierter Invalidierungs- und Mutationssemantik robuster. Serialisierung wäre eine Alternative, erhöht aber Wartezeit und verhindert unnötig parallele Reads. Ein <code>AbortController</code> kann zusätzlich Ressourcen sparen; die Generation bleibt die Korrektheitsregel.</p>
+  <p class="note">Die lokale Generation schützt nur die Darstellung dieses Clients. Konkurrierende Schreibzugriffe mehrerer Browser brauchen eine Server-Vorbedingung wie <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/If-Match"><code>If-Match</code></a>; MDN nennt dafür ausdrücklich die Vermeidung verlorener Updates.</p>
+
+  <h2>Diagramm</h2>
+  <div class="diagram">
+    <pre class="mermaid">sequenceDiagram
+      participant R as Hintergrund-GET (Gen 0)
+      participant C as Client-Cache
+      participant W as PUT (Gen 1)
+      W--&gt;&gt;C: neuer Wert, Commit erlaubt
+      R--&gt;&gt;C: alter Wert, Gen 0 ≠ 1
+      C--xC: Ergebnis verwerfen</pre>
+    <p class="fallback">Textuelle Erklärung: Der Hintergrund-Read startet in Generation 0. Der Save erhöht auf 1 und schreibt seinen neuen Wert. Die später eintreffende Read-Antwort trägt logisch Generation 0 und wird deshalb nicht in den Cache übernommen.</p>
+  </div>
+
+  <h2>Fallstricke am Rand</h2>
+  <ul>
+    <li>Erhöhe die Generation beim Start der Mutation, nicht erst bei ihrer Antwort.</li>
+    <li>Schütze auch Fehler-Commits; sonst kann ein alter Fehler einen neuen Erfolg verdecken.</li>
+    <li>Beim Wechsel der Ressourcen-ID braucht jede Ressource eine eigene Koordination oder einen Cache-Key.</li>
+  </ul>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Ersetze die API für zehn Minuten durch zwei kontrollierte Promises. Starte einen GET, danach einen PUT; löse zuerst den PUT mit „Neu“ und anschließend den GET mit „Alt“ auf. Ohne Generation endet die UI bei „Alt“. Ergänze dann den Guard und wiederhole exakt dieselbe Reihenfolge. Erwartung: Der PUT-Wert bleibt sichtbar. Lasse anschließend den PUT scheitern und prüfe, dass ein neuer Refresh die Server-Sicht lädt.</p>
+
+  <h2>Verwandte Themen</h2>
+  <p>ETags und <code>If-Match</code> erweitern die Kausalitätsprüfung bis zum Server. Cache-Keys entscheiden, welche Requests überhaupt dieselbe Ressource koordinieren. Optimistische Updates benötigen zusätzlich Rollback oder Reconciliation. Deterministische Race-Tests sollten die Auflösungsreihenfolge kontrollieren statt mit echten Timern auf Glück zu hoffen.</p>
+
+  <h2>Quellen</h2>
+  <ul>
+    <li><a href="https://react.dev/reference/react/useRef">React: <code>useRef</code></a></li>
+    <li><a href="https://react.dev/reference/react/useEffect">React: <code>useEffect</code></a></li>
+    <li><a href="https://react.dev/versions">React: Versions</a></li>
+    <li><a href="https://www.typescriptlang.org/download/">TypeScript: Download</a></li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch">MDN: Using the Fetch API</a></li>
+    <li><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/If-Match">MDN: <code>If-Match</code></a></li>
+    <li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage und offizieller CDN-Import</a></li>
+  </ul>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 06.12.2026 | Ein Cache-Write braucht Kausalität, nicht Ankunftszeit | Datenzugriff &amp; Race Conditions | Tief;</p>
+    <p>Bereich-Rotation: heute Datenzugriff &amp; Race Conditions → morgen z. B. React-Effects;</p>
+    <p>Unsicher geblieben: Die TSX-Ausschnitte konnten mangels lokalem React-/TypeScript-Setup nicht mit tsc ausgeführt werden.</p>
+  </footer>
+</article>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad:true, theme:"neutral", securityLevel:"strict" });
+</script>
+</body>
+</html>
