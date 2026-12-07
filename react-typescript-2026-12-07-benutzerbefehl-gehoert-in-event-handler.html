@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Warum benutzerausgelöste React-Mutationen in Event-Handler statt in useEffect gehören und welche Kausalitätsfehler ein Zustands-Trigger erzeugt.">
+  <title>Ein Benutzerbefehl gehört in den Event-Handler, nicht in einen Effect</title>
+  <style>
+    :root { color-scheme:light dark; --bg:#f7f7f5; --paper:#fff; --text:#242424; --muted:#6b6b6b; --line:#deded8; --accent:#2457c5; --code:#f1f3f5; --note:#eef4ff; }
+    @media (prefers-color-scheme:dark) { :root { --bg:#101214; --paper:#17191c; --text:#ececea; --muted:#a9aaad; --line:#34373b; --accent:#8eb0ff; --code:#202328; --note:#19253a; } }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:18px/1.72 Georgia,"Times New Roman",serif; }
+    article { width:min(760px,calc(100% - 32px)); margin:0 auto; padding:72px 0 48px; }
+    h1,h2 { font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; line-height:1.16; letter-spacing:-.025em; }
+    h1 { margin:0 0 18px; font-size:clamp(2.35rem,7vw,4.35rem); }
+    h2 { margin:2.8rem 0 .8rem; font-size:1.55rem; }
+    .subtitle { font-size:1.28rem; color:var(--muted); line-height:1.5; }
+    .meta { margin:24px 0 44px; color:var(--muted); font:.92rem/1.5 system-ui,sans-serif; }
+    p { margin:0 0 1.25rem; }
+    a { color:var(--accent); text-underline-offset:.16em; }
+    code { font-family:"SFMono-Regular",Consolas,"Liberation Mono",monospace; font-size:.88em; }
+    :not(pre)>code { padding:.12em .32em; background:var(--code); border-radius:4px; }
+    pre { overflow:auto; padding:20px; border:1px solid var(--line); border-radius:10px; background:var(--code); font:15px/1.55 "SFMono-Regular",Consolas,"Liberation Mono",monospace; }
+    .note { padding:18px 20px; border-left:4px solid var(--accent); background:var(--note); }
+    ul { padding-left:1.25rem; } li { margin:.55rem 0; }
+    .diagram { margin:28px 0; padding:22px; overflow:auto; border:1px solid var(--line); border-radius:10px; background:var(--paper); }
+    .fallback { color:var(--muted); font:.9rem/1.5 system-ui,sans-serif; }
+    hr { margin:3.5rem 0 1.25rem; border:0; border-top:1px solid var(--line); }
+    footer { color:var(--muted); font:.9rem/1.55 system-ui,sans-serif; } footer p { margin:.35rem 0; }
+    @media (max-width:600px) { article{padding-top:42px} pre{margin-left:-8px;margin-right:-8px} }
+  </style>
+</head>
+<body>
+<article>
+  <header>
+    <h1>Ein Benutzerbefehl gehört in den Event-Handler, nicht in einen Effect</h1>
+    <p class="subtitle">Ein POST sollte durch die bestätigende Interaktion ausgelöst werden – nicht durch einen Zustand, der danach zufällig wahr bleibt.</p>
+    <p class="meta">React-Effects · React 19.3 + TypeScript 7.0 · Tief · ~8 min</p>
+  </header>
+
+  <p>Im Checkout klickt ein Nutzer auf „Kostenpflichtig bestellen“. Die Bestellung wird angelegt. Kurz darauf aktualisiert ein Preis-Refresh das Draft-Objekt – und derselbe POST läuft noch einmal. Der Effect besitzt vollständige Dependencies, der Linter ist zufrieden, und gerade deshalb wiederholt er die Mutation: <code>confirmed</code> ist weiterhin wahr, während sich <code>draft</code> geändert hat.</p>
+
+  <h2>TL;DR</h2>
+  <p>Entscheide zwischen Event-Handler und Effect nach der Ursache, nicht danach, ob der Code asynchron ist. Entsteht die Arbeit durch eine konkrete Interaktion, führe sie im Handler aus. Ein Effect beschreibt dagegen Synchronisierung, die gelten soll, solange eine Komponente mit bestimmten Werten gerendert ist. Ein persistenter Boolean ist kein Ersatz für ein diskretes Kommando.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Vorausgesetzt sind Event-Handler, <a href="https://react.dev/reference/react/useState"><code>useState</code></a>, discriminated unions und Promise-Fehlerbehandlung. Die React-Dokumentation definiert <a href="https://react.dev/reference/react/useEffect"><code>useEffect</code> als Synchronisierung mit einem externen System</a> und trennt beim <a href="https://react.dev/learn/you-might-not-need-an-effect#sending-a-post-request">Senden eines POST-Requests</a> ausdrücklich interaktionsspezifische Logik von Effects. Der Versionsbezug folgt den offiziellen Seiten zu <a href="https://react.dev/versions">React 19.3</a> und <a href="https://www.typescriptlang.org/download/">TypeScript 7.0</a>.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p>Ein Event und ein Zustand beantworten verschiedene Fragen. Das Event sagt: „Jetzt wurde bestätigt.“ Der Zustand sagt: „Die Bestätigung gilt.“ Aus <code>confirmed === true</code> lässt sich weder ablesen, wie oft bestätigt wurde, noch ob ein später geändertes Draft erneut gesendet werden soll. Sobald ein Effect den Boolean als Kommando interpretiert, macht er Renderzustand zu einer schlecht definierten Warteschlange.</p>
+  <p class="note">Die Designprobe lautet: Würde die Arbeit auch dann stattfinden sollen, wenn dieselbe UI mit denselben Daten ohne diese konkrete Interaktion erscheint? Falls nein, gehört sie in den Event-Handler.</p>
+
+  <h2>So macht man es falsch</h2>
+  <p>Die Fehlervariante wirkt attraktiv, weil sie „Intent setzen“ und „Nebeneffekt ausführen“ trennt. Tatsächlich verliert sie die Kausalität des Klicks.</p>
+  <pre><code>// Checkout.tsx – fehlerhafter relevanter Ausschnitt
+import { useEffect, useState } from "react";
+
+type OrderDraft = {
+  cartId: string;
+  totalCents: number;
+};
+type CreatedOrder = { id: string };
+
+async function createOrder(draft: OrderDraft): Promise&lt;CreatedOrder&gt; {
+  const response = await fetch("/api/orders", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(draft),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json() as Promise&lt;CreatedOrder&gt;;
+}
+
+export function Checkout({ draft }: { draft: OrderDraft }) {
+  const [confirmed, setConfirmed] = useState(false);
+  const [orderId, setOrderId] = useState&lt;string | null&gt;(null);
+
+  useEffect(() =&gt; {
+    if (!confirmed) return;
+    void createOrder(draft).then(order =&gt; setOrderId(order.id));
+  }, [confirmed, draft]);
+
+  return &lt;button onClick={() =&gt; setConfirmed(true)}&gt;
+    {orderId ? `Bestellung ${orderId}` : "Kostenpflichtig bestellen"}
+  &lt;/button&gt;;
+}</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>Nach dem Klick läuft der Effect, weil <code>confirmed</code> wechselt. Kommt danach ein neues <code>draft</code>-Objekt, muss der Effect wegen seiner ehrlichen Dependency-Liste erneut synchronisieren. Der POST läuft wieder, obwohl kein zweiter Klick stattgefunden hat. Umgekehrt erzeugt ein weiterer Klick keine Zustandsänderung mehr: <code>true</code> bleibt <code>true</code>. Das Modell kann also sowohl zu viel als auch zu wenig auslösen.</p>
+  <p>React <a href="https://react.dev/reference/react/StrictMode">führt Effect-Setup und Cleanup im Strict Mode während der Entwicklung zusätzlich aus</a>. Das ist nicht die alleinige Ursache dieses Fehlers und verdoppelt nicht pauschal jeden späteren Klick. Es macht aber sichtbar, dass Effect-Code wiederholbar sein muss; eine nicht idempotente Bestellung ist dafür ein ungeeigneter Synchronisierungsprozess.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p>Der Handler besitzt den Befehl und den zu diesem Zeitpunkt gültigen Draft. State beschreibt nur den beobachtbaren Fortschritt der einen Ausführung.</p>
+  <pre><code>// Checkout.tsx – verbesserter relevanter Ausschnitt
+import { useState } from "react";
+
+type OrderDraft = { cartId: string; totalCents: number };
+type CreatedOrder = { id: string };
+type SubmitState =
+  | { kind: "idle" }
+  | { kind: "submitting" }
+  | { kind: "success"; orderId: string }
+  | { kind: "error"; message: string };
+
+// createOrder wie oben
+export function Checkout({ draft }: { draft: OrderDraft }) {
+  const [state, setState] = useState&lt;SubmitState&gt;({ kind: "idle" });
+
+  async function handleConfirm() {
+    if (state.kind === "submitting") return;
+    setState({ kind: "submitting" });
+    try {
+      const order = await createOrder(draft);
+      setState({ kind: "success", orderId: order.id });
+    } catch (error: unknown) {
+      setState({ kind: "error", message: String(error) });
+    }
+  }
+
+  return &lt;&gt;
+    &lt;button
+      type="button"
+      disabled={state.kind === "submitting"}
+      onClick={() =&gt; void handleConfirm()}
+    &gt;Kostenpflichtig bestellen&lt;/button&gt;
+    {state.kind === "success" &amp;&amp; &lt;p&gt;Bestellung {state.orderId}&lt;/p&gt;}
+    {state.kind === "error" &amp;&amp; &lt;p role="alert"&gt;{state.message}&lt;/p&gt;}
+  &lt;/&gt;;
+}</code></pre>
+  <p>Der Trade-off ist, dass der Handler nun Ablaufsteuerung enthält. Wird derselbe Befehl von mehreren Interaktionen ausgelöst, extrahiere <code>handleConfirm</code> beziehungsweise eine Command-Funktion und rufe sie aus diesen Handlern auf. Verschiebe sie nicht in einen Effect. Serverseitige Idempotency-Keys bleiben als zweite Schutzschicht sinnvoll, weil Doppelklicks, Retries und Netzabbrüche außerhalb von React existieren.</p>
+  <p>Ein Effect ist dagegen richtig, wenn die Ursache das Gerendertsein selbst ist: etwa eine Subscription für die aktuelle <code>roomId</code> oder ein Analytics-„Seite gesehen“-Ereignis. Eine weitere Alternative ist die Mutations-API eines Routers oder Datenframeworks; auch sie wird durch die Interaktion aufgerufen und kann Pending-, Fehler- und Revalidierungszustände zentral verwalten.</p>
+
+  <h2>Diagramm</h2>
+  <div class="diagram">
+    <pre class="mermaid">flowchart TD
+  A[Bestätigungs-Klick] --&gt; B[Event-Handler]
+  B --&gt; C[POST genau für diesen Befehl]
+  D[Render mit roomId] --&gt; E[Effect synchronisiert Subscription]</pre>
+    <p class="fallback">Textuelle Erklärung: Der Klick verursacht direkt den POST über den Event-Handler. Eine Subscription folgt dagegen dem gerenderten Wert und wird deshalb von einem Effect synchronisiert. Die beiden Pfade haben unterschiedliche Ursachen.</p>
+  </div>
+
+  <h2>Fallstricke am Rand</h2>
+  <ul>
+    <li>Ein deaktivierter Button ersetzt keine serverseitige Idempotenz.</li>
+    <li>Ein Handler darf asynchron sein; Asynchronität ist kein Grund für einen Effect.</li>
+    <li>Ein persistierter Outbox-Eintrag ist eine legitime Ausnahme, braucht aber eigene Command-IDs, Retry- und Idempotenzregeln.</li>
+  </ul>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Ersetze <code>createOrder</code> für zehn Minuten durch einen Fake mit Aufrufzähler. Klicke einmal und rendere danach mit einem neuen Draft-Objekt gleicher Werte. Erwartung: Die Effect-Variante zählt zwei Aufrufe; die Handler-Variante bleibt bei einem. Klicke anschließend nach Rückkehr in <code>idle</code> bewusst erneut: Jetzt entsteht genau ein neues Kommando.</p>
+
+  <h2>Verwandte Themen</h2>
+  <p><strong>Idempotency-Keys</strong> schützen Mutationen über die UI hinaus. <strong>Form Actions</strong> und Router-Mutations APIs zentralisieren Pending- und Fehlerzustände. <strong>Effect-Lebenszyklen</strong> erklären, warum Synchronisierung wiederholbar sein muss. <strong>Command-Modelle</strong> geben absichtlich persistierten Befehlen Identität und Retry-Semantik.</p>
+
+  <h2>Quellen</h2>
+  <ul>
+    <li><a href="https://react.dev/learn/you-might-not-need-an-effect">React: You Might Not Need an Effect</a></li>
+    <li><a href="https://react.dev/learn/synchronizing-with-effects">React: Synchronizing with Effects</a></li>
+    <li><a href="https://react.dev/reference/react/useEffect">React: <code>useEffect</code></a></li>
+    <li><a href="https://react.dev/reference/react/StrictMode">React: <code>StrictMode</code></a></li>
+    <li><a href="https://react.dev/versions">React: Versions</a></li>
+    <li><a href="https://www.typescriptlang.org/download/">TypeScript: Download</a></li>
+    <li><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage und offizieller CDN-Import</a></li>
+  </ul>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 07.12.2026 | Ein Benutzerbefehl gehört in den Event-Handler, nicht in einen Effect | React-Effects | Tief;</p>
+    <p>Bereich-Rotation: heute React-Effects → morgen z. B. TypeScript-Typsystem;</p>
+    <p>Unsicher geblieben: Die TSX-Ausschnitte konnten mangels lokalem React-/TypeScript-Setup nicht mit tsc ausgeführt werden.</p>
+  </footer>
+</article>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad:true, theme:"neutral", securityLevel:"strict" });
+</script>
+</body>
+</html>
