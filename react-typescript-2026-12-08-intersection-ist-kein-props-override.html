@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ein Intersection Type ist kein Props-Override</title>
+  <style>
+    :root { color-scheme: light dark; --bg:#f7f7f5; --paper:#fff; --text:#242424; --muted:#6b6b6b; --line:#deded8; --accent:#3157c8; --code:#f1f2f4; --note:#eef3ff; }
+    @media (prefers-color-scheme: dark) { :root { --bg:#101215; --paper:#17191d; --text:#ececec; --muted:#a8abb2; --line:#343840; --accent:#9ab0ff; --code:#22262d; --note:#1b2740; } }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:18px/1.72 Georgia, "Times New Roman", serif; }
+    main { width:min(760px, calc(100% - 32px)); margin:0 auto; padding:72px 0 48px; }
+    h1,h2 { font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; line-height:1.14; letter-spacing:-.025em; }
+    h1 { font-size:clamp(2.45rem,7vw,4.2rem); margin:0 0 18px; }
+    h2 { font-size:1.65rem; margin:2.7em 0 .65em; }
+    .subtitle { color:var(--muted); font:1.35rem/1.45 ui-sans-serif,system-ui,sans-serif; margin:0 0 18px; }
+    .meta { color:var(--muted); font:.9rem/1.5 ui-sans-serif,system-ui,sans-serif; border-bottom:1px solid var(--line); padding-bottom:28px; margin-bottom:34px; }
+    p { margin:0 0 1.25em; }
+    a { color:var(--accent); text-underline-offset:3px; }
+    code { font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace; font-size:.88em; }
+    :not(pre)>code { background:var(--code); padding:.12em .3em; border-radius:4px; }
+    pre { overflow:auto; padding:20px; margin:1.45em 0; background:var(--code); border:1px solid var(--line); border-radius:10px; font:15px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace; tab-size:2; }
+    .callout { background:var(--note); border-left:4px solid var(--accent); padding:16px 20px; margin:1.6em 0; }
+    ul { padding-left:1.25em; }
+    li { margin:.55em 0; }
+    figure { margin:1.8em 0; padding:20px; border:1px solid var(--line); border-radius:10px; background:var(--paper); overflow:auto; }
+    figcaption { color:var(--muted); font:italic .92rem/1.55 ui-sans-serif,system-ui,sans-serif; margin-top:12px; }
+    footer { color:var(--muted); font:.88rem/1.6 ui-sans-serif,system-ui,sans-serif; }
+    footer p { margin:.35em 0; }
+    hr { border:0; border-top:1px solid var(--line); margin:3.5em 0 1.5em; }
+    @media (max-width:600px) { main{padding-top:42px} pre{margin-left:-8px;margin-right:-8px;padding:16px} }
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Ein Intersection Type ist kein Props-Override</h1>
+      <p class="subtitle">Wenn eine React-Komponente native Input-Props und eine fachliche API verbindet, musst du Konflikte entfernen – nicht überschneiden.</p>
+      <p class="meta">TypeScript-API-Modellierung · React 19.3 / TypeScript 7.0 · Tief · ~8 min</p>
+    </header>
+
+    <p>Ein <code>MoneyInput</code> soll sich wie ein normales <code>&lt;input&gt;</code> anfühlen: <code>name</code>, <code>disabled</code> und <code>aria-*</code> werden durchgereicht. Nur <code>value</code> und <code>onChange</code> sollen fachlicher werden: Die Komponente arbeitet mit Cents als <code>number | null</code>, nicht mit Text und DOM-Events. Die naheliegende Typ-Komposition kompiliert die Komponente scheinbar bequem zusammen – und macht ausgerechnet ihre wichtigsten Props für Aufrufer nahezu unbenutzbar.</p>
+
+    <h2>TL;DR</h2>
+    <p><code>NativeProps &amp; DomainProps</code> bedeutet nicht „DomainProps überschreibt gleichnamige Felder“. Eine Intersection verlangt, dass beide Verträge zugleich gelten. Entferne kollidierende native Props zuerst mit <code>Omit</code> und definiere anschließend die fachliche Oberfläche. Gib dem fachlichen Callback außerdem einen fachlichen Namen wie <code>onValueChange</code>. Das kostet etwas explizite Pflege, verhindert aber, dass DOM-Ereignis und Domänenwert unter derselben Property konkurrieren.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest Reacts kontrollierte Inputs und TypeScripts Typkomposition kennen. Relevant sind die offiziellen Beschreibungen zu <a href="https://react.dev/reference/react-dom/components/input">kontrollierten <code>&lt;input&gt;</code>-Elementen</a>, zu <a href="https://www.typescriptlang.org/docs/handbook/2/objects.html#intersection-types">Intersection Types</a> und zum Utility Type <a href="https://www.typescriptlang.org/docs/handbook/utility-types.html#omittype-keys"><code>Omit&lt;Type, Keys&gt;</code></a>.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p>Objekt-Spreads und Intersection Types sehen ähnlich aus, haben aber gegensätzliche Konfliktregeln. Bei <code>{ ...native, ...domain }</code> gewinnt zur Laufzeit der spätere Wert. Im Typ <code>Native &amp; Domain</code> gewinnt niemand: Ein Objekt muss alle Mitglieder beider Typen erfüllen. Laut TypeScript-Handbuch enthält die Intersection alle Mitglieder ihrer Bestandteile. Daraus folgt bei gleichnamigen Properties nicht Ersetzung, sondern gleichzeitige Erfüllung.</p>
+    <p>Für <code>value</code> wird aus dem nativen Wertetyp und <code>number | null</code> eine Schnittmenge; <code>null</code> verschwindet, weil es den nativen Vertrag nicht erfüllt. Bei <code>onChange</code> muss eine übergebene Funktion sowohl ein React-Change-Event als auch <code>number | null</code> akzeptieren. Eine normale State-Setter-Funktion kann das nicht.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p>Der folgende Ausschnitt ist realistisch: Er bewahrt die nativen Attribute, ersetzt aber vermeintlich zwei davon. <code>ComponentPropsWithoutRef&lt;"input"&gt;</code> liefert die Props des intrinsischen Input-Elements ohne <code>ref</code>.</p>
+<pre><code>// MoneyInput.tsx – problematischer Ausschnitt
+import type { ComponentPropsWithoutRef } from "react";
+
+type NativeInputProps = ComponentPropsWithoutRef&lt;"input"&gt;;
+
+type MoneyInputProps = NativeInputProps &amp; {
+  value: number | null;
+  onChange: (cents: number | null) =&gt; void;
+};
+
+export function MoneyInput({ value, onChange, ...rest }: MoneyInputProps) {
+  return (
+    &lt;input
+      {...rest}
+      inputMode="decimal"
+      value={value === null ? "" : (value / 100).toFixed(2)}
+      onChange={(event) =&gt; {
+        const text = event.currentTarget.value.replace(",", ".");
+        onChange(text === "" ? null : Math.round(Number(text) * 100));
+      }}
+    /&gt;
+  );
+}
+
+// Der Aufrufer soll das dürfen, scheitert aber am zusammengesetzten Typ:
+&lt;MoneyInput value={null} onChange={setCents} name="price" /&gt;;</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Das Problem ist keine React-Eigenheit, sondern die Bedeutung von <code>&amp;</code>. Ein primitiver Konflikt lässt sich auf <code>{ value: string } &amp; { value: number }</code> reduzieren: Der Wert müsste gleichzeitig String und Zahl sein, also entsteht für die Property <code>never</code>. Bei Funktions-Properties bleibt ein Typ übrig, der beide Aufrufverträge repräsentiert. Der Komponentenrumpf kann dadurch irreführend plausibel aussehen, während die Zuweisung beim Verbraucher scheitert.</p>
+    <p>Beobachtbar sind lange Fehlermeldungen über inkompatible Handler-Parameter, ein unerwartet ausgeschlossenes <code>null</code> und Autocomplete, das DOM-Details in die fachliche API mischt. Eine Assertion würde nur die Diagnose abschalten; sie ändert weder den Vertrag noch das Laufzeitverhalten.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p>Ziehe die Konfliktfläche explizit vom nativen Typ ab. Ein eigener Callback-Name macht zusätzlich sichtbar, dass hier kein DOM-Event weitergereicht wird.</p>
+<pre><code>// MoneyInput.tsx – vollständige relevante Typoberfläche
+import type { ComponentPropsWithoutRef } from "react";
+
+type NativeInputProps = ComponentPropsWithoutRef&lt;"input"&gt;;
+
+type MoneyInputProps = Omit&lt;
+  NativeInputProps,
+  "value" | "defaultValue" | "onChange" | "inputMode"
+&gt; &amp; {
+  value: number | null;
+  onValueChange: (cents: number | null) =&gt; void;
+};
+
+export function MoneyInput({
+  value,
+  onValueChange,
+  ...inputProps
+}: MoneyInputProps) {
+  const text = value === null ? "" : (value / 100).toFixed(2);
+
+  return (
+    &lt;input
+      {...inputProps}
+      inputMode="decimal"
+      value={text}
+      onChange={(event) =&gt; {
+        const raw = event.currentTarget.value.replace(",", ".");
+        const parsed = Number(raw);
+        onValueChange(raw === "" || !Number.isFinite(parsed)
+          ? null
+          : Math.round(parsed * 100));
+      }}
+    /&gt;
+  );
+}</code></pre>
+    <p>Die Liste in <code>Omit</code> ist Teil des Designs: <code>defaultValue</code> würde eine zweite, unkontrollierte Betriebsart andeuten; <code>inputMode</code> gehört hier der Implementierung. Der Preis ist Wartung, wenn sich die Komponente fachlich erweitert. Eine strengere Alternative ist, nur bewusst freigegebene native Props mit <code>Pick</code> zu übernehmen. Das ist stabiler, aber weniger bequem. Eine weitere Alternative ist <code>inputProps: Omit&lt;NativeInputProps, ...&gt;</code>; die Verschachtelung trennt Ownership besonders klar, erzeugt jedoch mehr Syntax für Verbraucher.</p>
+
+    <div class="callout"><strong>Entscheidungsregel:</strong> Nutze Intersections, wenn Verträge additiv sind. Sobald eine Property semantisch ersetzt wird, subtrahiere den alten Vertrag zuerst.</div>
+
+    <h2>Diagramm</h2>
+    <figure>
+      <div class="mermaid">
+flowchart TD
+  A[Native Input-Props] -- "&amp;" --&gt; C[Beide Verträge zugleich]
+  B[Fachliche Props] -- "&amp;" --&gt; C
+  A -- "Omit Konflikte" --&gt; D[Konfliktfreie Basis]
+  D -- "+ Fachvertrag" --&gt; E[Eindeutige Props-API]
+  B -- "eigene Namen" --&gt; E
+      </div>
+      <figcaption>Fallback: Die direkte Intersection führt beide Pflichten zusammen. Erst das Entfernen kollidierender nativer Props schafft eine Basis, auf der der fachliche Vertrag eindeutig ergänzt werden kann.</figcaption>
+    </figure>
+
+    <h2>Fallstricke am Rand</h2>
+    <ul>
+      <li><code>Omit</code> verändert nur den Typ. Welche Werte tatsächlich im DOM landen, bestimmt weiterhin die Reihenfolge der JSX-Spreads.</li>
+      <li>Entferne auch alternative Betriebsarten wie <code>defaultValue</code>, wenn deine Komponente ausschließlich kontrolliert sein soll. React dokumentiert, dass ein Input nicht gleichzeitig kontrolliert und unkontrolliert sein kann.</li>
+      <li>Ein fachlicher Parser braucht eine eigene Fehlerpolitik. <code>null</code> für „leer oder ungültig“ ist nur sinnvoll, wenn die Domäne diese Zustände wirklich zusammenfassen darf.</li>
+    </ul>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Kopiere die beiden Props-Typen in ein kleines React-19.3-/TypeScript-7.0-Projekt mit <code>strict: true</code>. Lege <code>const [cents, setCents] = useState&lt;number | null&gt;(null)</code> an und verwende zuerst die Intersection-Variante. Beobachte die Fehler an <code>value={null}</code> und <code>onChange={setCents}</code>. Ersetze sie danach durch <code>Omit</code> und <code>onValueChange</code>. Entferne zuletzt testweise <code>defaultValue</code> aus der Omit-Liste: Die IDE bietet nun wieder eine zweite Zustandsquelle an. Die Übung dauert etwa zehn Minuten und macht den Unterschied zwischen Typaddition und API-Ersetzung sichtbar.</p>
+
+    <h2>Verwandte Themen</h2>
+    <ul>
+      <li><strong>Kontrollierte und unkontrollierte Inputs:</strong> Sie erklären, warum <code>value</code> und <code>defaultValue</code> keine harmlose Doppelung sind.</li>
+      <li><strong>Excess Property Checks:</strong> Sie beeinflussen, wann TypeScript unerwünschte Props an Objektliteralen erkennt und wann Variablen sie durchreichen.</li>
+      <li><strong>Callback-Varianz:</strong> Sie erklärt genauer, warum Handler-Parameter bei Zuweisungen strenger werden können.</li>
+      <li><strong>Polymorphe Komponenten:</strong> Bei einem <code>as</code>-Prop wächst die Konfliktfläche; explizite Ownership wird dann noch wichtiger.</li>
+    </ul>
+
+    <h2>Quellen</h2>
+    <ul>
+      <li><a href="https://www.typescriptlang.org/docs/handbook/2/objects.html#intersection-types">TypeScript Handbook: Intersection Types</a> – Intersections enthalten die Mitglieder aller beteiligten Typen.</li>
+      <li><a href="https://www.typescriptlang.org/docs/handbook/utility-types.html#omittype-keys">TypeScript Handbook: <code>Omit&lt;Type, Keys&gt;</code></a> – entfernt ausgewählte Keys aus einem Typ.</li>
+      <li><a href="https://www.typescriptlang.org/">TypeScript 7.0</a> – zum Veröffentlichungszeitpunkt aktuelle stabile Version.</li>
+      <li><a href="https://react.dev/reference/react-dom/components/input">React: <code>&lt;input&gt;</code></a> – Props und Regeln kontrollierter Inputs.</li>
+      <li><a href="https://react.dev/versions">React Versions</a> – React 19.3 als aktuelle Dokumentationsversion.</li>
+      <li><a href="https://github.com/mermaid-js/mermaid/releases/tag/mermaid%4012.4.1">Mermaid 12.4.1</a> – für das clientseitig gerenderte Diagramm.</li>
+    </ul>
+  </article>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 08.12.2026 | Ein Intersection Type ist kein Props-Override | TypeScript-API-Modellierung | Tief;</p>
+    <p>Bereich-Rotation: heute TypeScript-API-Modellierung → morgen z. B. Datenzugriff &amp; Caching;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "strict" });
+</script>
+</body>
+</html>
