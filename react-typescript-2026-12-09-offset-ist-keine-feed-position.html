@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ein Offset ist keine Position in einem veränderlichen Feed</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f7f5;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deded8;--accent:#3157c8;--code:#f1f2f4;--note:#eef3ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101215;--paper:#17191d;--text:#ececec;--muted:#a8abb2;--line:#343840;--accent:#9ab0ff;--code:#22262d;--note:#1b2740}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 48px}h1,h2{font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.14;letter-spacing:-.025em}h1{font-size:clamp(2.45rem,7vw,4.2rem);margin:0 0 18px}h2{font-size:1.65rem;margin:2.7em 0 .65em}.subtitle{color:var(--muted);font:1.35rem/1.45 ui-sans-serif,system-ui,sans-serif;margin:0 0 18px}.meta{color:var(--muted);font:.9rem/1.5 ui-sans-serif,system-ui,sans-serif;border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:34px}p{margin:0 0 1.25em}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.88em}:not(pre)>code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;padding:20px;margin:1.45em 0;background:var(--code);border:1px solid var(--line);border-radius:10px;font:15px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}.callout{background:var(--note);border-left:4px solid var(--accent);padding:16px 20px;margin:1.6em 0}ul{padding-left:1.25em}li{margin:.55em 0}figure{margin:1.8em 0;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:auto}figcaption{color:var(--muted);font:italic .92rem/1.55 ui-sans-serif,system-ui,sans-serif;margin-top:12px}footer{color:var(--muted);font:.88rem/1.6 ui-sans-serif,system-ui,sans-serif}footer p{margin:.35em 0}hr{border:0;border-top:1px solid var(--line);margin:3.5em 0 1.5em}@media(max-width:600px){main{padding-top:42px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Ein Offset ist keine Position in einem veränderlichen Feed</h1>
+      <p class="subtitle">Wenn zwischen zwei Requests neue Datensätze entstehen, kann die nächste Offset-Seite alte Einträge wiederholen oder ungesehen überspringen.</p>
+      <p class="meta">Datenzugriff &amp; API-Modellierung · TypeScript 7.0 + Fetch API · Tief · ~8 min</p>
+    </header>
+
+    <p>Ein Aktivitätsfeed lädt zwanzig Einträge, sortiert nach dem neuesten Zeitpunkt. Während du diese Seite liest, entsteht oben ein neuer Eintrag. Der nächste Request fragt <code>offset=20</code> ab – und zeigt den letzten Eintrag der ersten Seite erneut. Der Client dedupliziert ihn, der Fehler scheint verschwunden. Tatsächlich ist die Navigation bereits inkonsistent: Nach einer Löschung könnte derselbe Mechanismus stattdessen einen Eintrag unsichtbar überspringen.</p>
+
+    <h2>TL;DR</h2>
+    <p>Offset-Paginierung zählt Zeilen in jeder neu berechneten Ergebnismenge. Für einen veränderlichen Feed ist das keine stabile Position. Verwende einen opaken Cursor, der die letzte gelieferte Sortiergrenze repräsentiert, etwa <code>(occurredAt, id)</code>. Der nächste Request fragt nach Einträgen hinter dieser Grenze. Das verhindert Positionsdrift durch neue Einträge vor dem Cursor, garantiert aber keine unveränderliche Momentaufnahme.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest <a href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch">Fetch mit expliziter Prüfung von <code>response.ok</code></a>, lexikografische Sortierung und API-Verträge in TypeScript kennen. Die <a href="https://relay.dev/graphql/connections.htm">GraphQL Cursor Connections Specification</a> beschreibt Cursor als opaken String und trennt ihn von <code>hasNextPage</code>. Die <a href="https://www.postgresql.org/docs/current/queries-limit.html">PostgreSQL-Dokumentation zu <code>LIMIT</code>/<code>OFFSET</code></a> erklärt, dass zuerst Offset-Zeilen übersprungen und erst danach Limit-Zeilen gezählt werden.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p>Selbst eine eindeutige <code>ORDER BY</code>-Klausel stabilisiert nur die Reihenfolge eines einzelnen Requests. Sie friert nicht die Zeilennummern zwischen Requests ein. Wird vor der bisherigen Position ein Datensatz eingefügt, rutschen alle folgenden Zeilen um eins. <code>OFFSET 20</code> bezeichnet danach einen anderen fachlichen Übergang.</p>
+    <p>Ein Cursor beantwortet eine andere Frage: nicht „Überspringe zwanzig aktuelle Zeilen“, sondern „Liefere Einträge nach dem zuletzt gesehenen Sortierschlüssel“. Bei absteigender Sortierung über <code>occurredAt</code> und <code>id</code> kann der Server dafür sinngemäß <code>WHERE (occurred_at, id) &lt; (:time, :id)</code> verwenden. Die ID macht gleiche Zeitstempel eindeutig.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p>Der folgende Client ist typisiert und prüft HTTP-Fehler. Sein Vertrag modelliert jedoch eine instabile Position als Zahl.</p>
+<pre><code>// Browser-Setup: Fetch, URL und AbortSignal sind globale Web-APIs.
+type Activity = {
+  id: string;
+  occurredAt: string;
+  message: string;
+};
+
+type OffsetPage = {
+  items: Activity[];
+  total: number;
+};
+
+export async function loadActivityPage(
+  offset: number,
+  signal: AbortSignal,
+): Promise&lt;OffsetPage&gt; {
+  const url = new URL("/api/activities", location.origin);
+  url.searchParams.set("offset", String(offset));
+  url.searchParams.set("limit", "20");
+
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json() as Promise&lt;OffsetPage&gt;; // Validierung gekürzt
+}</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Angenommen, Seite eins enthält <code>A, B, C</code>. Danach wird <code>N</code> davor eingefügt; die aktuelle Reihenfolge lautet <code>N, A, B, C, D, E</code>. <code>OFFSET 3</code> beginnt nun bei <code>C</code>. Eine Löschung von <code>A</code> hätte dagegen <code>D</code> an Position drei geschoben und <code>C</code> übersprungen. Der Fehler liegt nicht im Array-Merge, sondern in der fehlenden Identität der Seitengrenze.</p>
+    <p>PostgreSQL weist zusätzlich darauf hin, dass große Offsets serverseitig trotzdem berechnet werden müssen. Das ist ein möglicher Effizienzgrund für Cursor – der Korrektheitsgrund hier ist jedoch die Drift. Ohne Messung ist daraus keine pauschale Performanceaussage abzuleiten.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p>Der Client behandelt den Cursor als Server-Token. Er dekodiert ihn nicht und leitet aus der Anzahl der Einträge nicht ab, ob weitere Daten existieren.</p>
+<pre><code>type Activity = {
+  id: string;
+  occurredAt: string;
+  message: string;
+};
+
+type CursorPage = {
+  items: Activity[];
+  pageInfo: {
+    endCursor: string | null;
+    hasNextPage: boolean;
+  };
+};
+
+export async function loadActivityPage(
+  after: string | null,
+  signal: AbortSignal,
+): Promise&lt;CursorPage&gt; {
+  const url = new URL("/api/activities", location.origin);
+  url.searchParams.set("first", "20");
+  if (after !== null) url.searchParams.set("after", after);
+
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  const json: unknown = await response.json();
+  return decodeCursorPage(json); // projektspezifische Runtime-Validierung
+}
+
+// Dekoder-Signatur; Implementierung z. B. mit dem vorhandenen Schema-System.
+declare function decodeCursorPage(value: unknown): CursorPage;</code></pre>
+    <p>Der Server erzeugt <code>endCursor</code> aus dem letzten Sortiertupel und wendet beim nächsten Request dieselbe Sortierung und Grenze an. Der Cursor sollte opak und versionierbar sein; Base64 allein ist keine Integritätsprüfung. Der Trade-off: Beliebiges Springen zu „Seite 37“ wird schwierig, und jede Sortierung braucht einen passenden Cursor. Für weitgehend statische Tabellen oder bewusstes Seitenspringen bleibt Offset eine vernünftige Alternative.</p>
+    <p>Wenn eine exakt konsistente Export-Momentaufnahme erforderlich ist, reicht auch ein Cursor nicht. Dann braucht die API zusätzlich eine Snapshot-ID oder serverseitig fixierte Version. Cursor stabilisieren den Traversalpfad; sie sperren den Datensatz nicht.</p>
+
+    <div class="callout"><strong>Entscheidungsregel:</strong> Paginiere veränderliche, fortlaufende Feeds über eine eindeutige Sortiergrenze. Nutze Offset dort, wo Zeilennummern selbst Teil der Benutzererwartung sind.</div>
+
+    <h2>Diagramm</h2>
+    <figure>
+      <div class="mermaid">
+flowchart TD
+  A["Seite 1: A · B · C"] -- "neuer Eintrag" --&gt; B["Aktuell: N · A · B · C · D · E"]
+  B -- "OFFSET 3" --&gt; C["C · D · E: C doppelt"]
+  A -- "Cursor hinter C" --&gt; D["Grenze: occurredAt + id"]
+  D -- "after" --&gt; E["D · E: stabiler Anschluss"]
+      </div>
+      <figcaption>Fallback: Nach dem Einfügen von N verschiebt sich die numerische Position von C. Der Offset liefert C erneut; der Cursor setzt dagegen hinter dem bereits gesehenen Sortiertupel von C fort.</figcaption>
+    </figure>
+
+    <h2>Fallstricke am Rand</h2>
+    <ul>
+      <li>Der Sortierschlüssel muss eindeutig sein; ein Zeitstempel allein reicht bei Gleichständen nicht.</li>
+      <li>Ändert sich ein Sortierschlüssel nachträglich, kann auch ein Cursor Einträge erneut sehen oder auslassen.</li>
+      <li><code>items.length === first</code> beweist keine weitere Seite. Verwende die explizite Server-Angabe <code>hasNextPage</code>.</li>
+    </ul>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Lege in fünf Minuten das Array <code>["A", "B", "C", "D", "E"]</code> an und lies mit <code>slice(0, 3)</code> die erste Seite. Füge anschließend <code>"N"</code> am Anfang ein und vergleiche <code>slice(3, 6)</code> mit einer Suche nach dem Index von <code>"C"</code> plus eins. Erwartung: Offset wiederholt <code>C</code>; die Grenze hinter <code>C</code> liefert <code>D, E</code>. Wiederhole den Versuch mit einer Löschung vor C und beobachte das Überspringen.</p>
+
+    <h2>Verwandte Themen</h2>
+    <ul>
+      <li><strong>Snapshot-Isolation:</strong> Sie ist nötig, wenn ein kompletter Export exakt denselben Datenstand sehen muss.</li>
+      <li><strong>Composite Indexes:</strong> Die Datenbank sollte die Cursor-Sortierung und ihre Grenzabfrage gezielt unterstützen.</li>
+      <li><strong>Infinite-Scroll-State:</strong> Seiten und Cursors sollten als Traversal protokolliert werden, nicht als globaler Seitenzähler.</li>
+      <li><strong>Runtime-Validierung:</strong> Ein TypeScript-Rückgabetyp beweist nicht, dass der Server tatsächlich <code>pageInfo</code> geliefert hat.</li>
+    </ul>
+
+    <h2>Quellen</h2>
+    <ul>
+      <li><a href="https://relay.dev/graphql/connections.htm">GraphQL Cursor Connections Specification</a> – opake Cursors sowie <code>endCursor</code> und <code>hasNextPage</code>.</li>
+      <li><a href="https://www.postgresql.org/docs/current/queries-limit.html">PostgreSQL 19: LIMIT und OFFSET</a> – Reihenfolge, Zeilenüberspringen und Kosten großer Offsets.</li>
+      <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch">MDN: Using the Fetch API</a> – Fetch, Fehlerstatus und Abort-Signale.</li>
+      <li><a href="https://www.typescriptlang.org/download/">TypeScript Download</a> – TypeScript 7.0 als aktuelle stabile Version.</li>
+      <li><a href="https://mermaid.js.org/intro/">Mermaid: CDN-Nutzung</a> – dokumentierter ESM-Pfad für die Diagramm-Einbindung.</li>
+    </ul>
+  </article>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 09.12.2026 | Ein Offset ist keine Position in einem veränderlichen Feed | Datenzugriff &amp; API-Modellierung | Tief;</p>
+    <p>Bereich-Rotation: heute Datenzugriff &amp; API-Modellierung → morgen z. B. React-Render-Verhalten;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "strict" });
+</script>
+</body>
+</html>
