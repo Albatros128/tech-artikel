@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eine Komponentenfunktion im Renderpfad ist bei jedem Render ein neuer Typ</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f7f5;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deded8;--accent:#3157c8;--code:#f1f2f4;--note:#eef3ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101215;--paper:#17191d;--text:#ececec;--muted:#a8abb2;--line:#343840;--accent:#9ab0ff;--code:#22262d;--note:#1b2740}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 48px}h1,h2{font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.14;letter-spacing:-.025em}h1{font-size:clamp(2.45rem,7vw,4.2rem);margin:0 0 18px}h2{font-size:1.65rem;margin:2.7em 0 .65em}.subtitle{color:var(--muted);font:1.35rem/1.45 ui-sans-serif,system-ui,sans-serif;margin:0 0 18px}.meta{color:var(--muted);font:.9rem/1.5 ui-sans-serif,system-ui,sans-serif;border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:34px}p{margin:0 0 1.25em}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.88em}:not(pre)>code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;padding:20px;margin:1.45em 0;background:var(--code);border:1px solid var(--line);border-radius:10px;font:15px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}.callout{background:var(--note);border-left:4px solid var(--accent);padding:16px 20px;margin:1.6em 0}ul{padding-left:1.25em}li{margin:.55em 0}figure{margin:1.8em 0;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:auto}figcaption{color:var(--muted);font:italic .92rem/1.55 ui-sans-serif,system-ui,sans-serif;margin-top:12px}footer{color:var(--muted);font:.88rem/1.6 ui-sans-serif,system-ui,sans-serif}footer p{margin:.35em 0}hr{border:0;border-top:1px solid var(--line);margin:3.5em 0 1.5em}@media(max-width:600px){main{padding-top:42px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Eine Komponentenfunktion im Renderpfad ist bei jedem Render ein neuer Typ</h1>
+      <p class="subtitle">Verschachtelte Komponentendefinitionen verlieren lokalen State nicht zufällig: Der Parent liefert React bei jedem Render eine andere Funktionsreferenz.</p>
+      <p class="meta">React-Render-Verhalten · React 19.3 + TypeScript 7.0 · Tief · ~8 min</p>
+    </header>
+
+    <p>Im Versandformular tippst du „Darmstadt“ in das Stadtfeld. Dann öffnest du einen Hinweis zur Lieferadresse – eine völlig unabhängige Parent-State-Änderung. Das Eingabefeld wird leer und verliert den Fokus. Es gibt keinen wechselnden <code>key</code>, die JSX-Position sieht unverändert aus, und trotzdem hat React den gesamten Teilbaum ersetzt. Die Ursache steht einige Zeilen weiter oben: <code>AddressFields</code> wurde innerhalb von <code>ShippingStep</code> definiert.</p>
+
+    <h2>TL;DR</h2>
+    <p>Definiere zustandsbehaftete React-Komponenten nicht während des Renderns einer anderen Komponente. Jede Parent-Ausführung erzeugt ein neues Funktionsobjekt; für React ist dieses Objekt der Elementtyp. Ein anderer Typ an derselben Position bedeutet Unmount plus Mount: State, DOM, Fokus und Effects werden verworfen. Verschiebe die Definition auf Modulebene und übergib benötigte Werte explizit als Props. Wenn ein Reset gewollt ist, drücke ihn mit einem fachlichen <code>key</code> aus.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest Funktionsreferenzen in JavaScript, lokalen React-State und den Unterschied zwischen Render und Commit kennen. React dokumentiert, dass <a href="https://react.dev/learn/preserving-and-resetting-state">State an Position und Komponententyp im Renderbaum gebunden ist</a>. Die offizielle Lint-Regel <a href="https://react.dev/reference/eslint-plugin-react-hooks/lints/static-components"><code>static-components</code></a> benennt verschachtelte Definitionen ausdrücklich als dynamisch neu erzeugte Komponententypen.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p>In <code>&lt;AddressFields /&gt;</code> ist <code>AddressFields</code> nicht nur eine Funktion, die irgendwann aufgerufen wird. Ihre Referenz landet als <code>type</code> im React-Element. Führt JavaScript <code>ShippingStep</code> erneut aus, wird auch die innere Funktionsdeklaration neu ausgewertet. Es entstehen zwei verschiedene Referenzen: <code>AddressFields₁ !== AddressFields₂</code>.</p>
+    <p>React kann deshalb den alten Teilbaum nicht als dieselbe Komponente fortschreiben. Gleiche Position und gleicher <code>key</code> genügen nicht, wenn der Typ wechselt. Der alte Teilbaum wird entfernt, ein neuer initialisiert. Das erklärt gleichzeitig den geleerten Input, den verlorenen Fokus und ein erneutes Effect-Setup.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p>Die Verschachtelung wirkt attraktiv, weil das Kind <code>country</code> ohne Props aus der Closure lesen kann. Genau diese Bequemlichkeit macht seine Identität renderabhängig.</p>
+<pre><code>// ShippingStep.tsx – fehlerhafte, aber realistische Variante
+import { useEffect, useState } from "react";
+
+type Props = { country: "DE" | "AT" | "CH" };
+
+export function ShippingStep({ country }: Props) {
+  const [showHint, setShowHint] = useState(false);
+
+  function AddressFields() {
+    const [city, setCity] = useState("");
+
+    useEffect(() =&gt; {
+      console.log("Adressfelder montiert", country);
+      return () =&gt; console.log("Adressfelder entfernt", country);
+    }, []);
+
+    return (
+      &lt;label&gt;
+        Stadt ({country})
+        &lt;input value={city} onChange={e =&gt; setCity(e.target.value)} /&gt;
+      &lt;/label&gt;
+    );
+  }
+
+  return (
+    &lt;section&gt;
+      &lt;button type="button" onClick={() =&gt; setShowHint(value =&gt; !value)}&gt;
+        Adresshinweis
+      &lt;/button&gt;
+      {showHint &amp;&amp; &lt;p&gt;Bitte keine Packstation eintragen.&lt;/p&gt;}
+      &lt;AddressFields /&gt;
+    &lt;/section&gt;
+  );
+}</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Der Button ändert nur <code>showHint</code>, rendert damit aber <code>ShippingStep</code> erneut. Die neue <code>AddressFields</code>-Referenz ersetzt den vorherigen Typ. Reacts dokumentierte Konsequenz ist vollständig: alter State und alte DOM-Knoten werden zerstört, danach beginnt die Initialisierung bei <code>useState("")</code>. Im Development-Log siehst du Cleanup und Setup; im Browser siehst du den Reset.</p>
+    <p><code>memo(AddressFields)</code> innerhalb des Parents behebt das nicht. Auch der Memo-Wrapper würde während jedes Renders neu erzeugt. Ein identischer <code>key</code> kann verschiedene Typen ebenfalls nicht gleichsetzen. Assertions oder TypeScript-Typen helfen hier nicht, weil beide Funktionswerte denselben statischen Typ, aber unterschiedliche Laufzeitidentität besitzen.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p>Die Komponentendefinition gehört auf Modulebene. Die Closure-Abhängigkeit wird zu einer sichtbaren Prop-Abhängigkeit:</p>
+<pre><code>// ShippingStep.tsx – vollständig typisierte relevante Variante
+import { useEffect, useState } from "react";
+
+type Country = "DE" | "AT" | "CH";
+
+function AddressFields({ country }: { country: Country }) {
+  const [city, setCity] = useState("");
+
+  useEffect(() =&gt; {
+    console.log("Adressfelder montiert", country);
+    return () =&gt; console.log("Adressfelder entfernt", country);
+  }, [country]);
+
+  return (
+    &lt;label&gt;
+      Stadt ({country})
+      &lt;input value={city} onChange={e =&gt; setCity(e.target.value)} /&gt;
+    &lt;/label&gt;
+  );
+}
+
+export function ShippingStep({ country }: { country: Country }) {
+  const [showHint, setShowHint] = useState(false);
+
+  return (
+    &lt;section&gt;
+      &lt;button type="button" onClick={() =&gt; setShowHint(value =&gt; !value)}&gt;
+        Adresshinweis
+      &lt;/button&gt;
+      {showHint &amp;&amp; &lt;p&gt;Bitte keine Packstation eintragen.&lt;/p&gt;}
+      &lt;AddressFields country={country} /&gt;
+    &lt;/section&gt;
+  );
+}</code></pre>
+    <p>Der Trade-off ist mehr API-Oberfläche: Werte aus der Parent-Closure müssen als Props benannt werden. Das ist nützlich, weil Abhängigkeiten testbar und wiederverwendbar werden. Soll der Stadtentwurf bei einem Länderwechsel bewusst verschwinden, setze <code>key={country}</code>; dann ist der Remount fachlich lesbar. Alternativ kannst du <code>city</code> kontrolliert im Parent halten, wenn mehrere Schritte denselben Entwurf besitzen sollen.</p>
+
+    <div class="callout"><strong>Entscheidungsregel:</strong> Komponentenidentität muss zwischen Rendern stabil sein. Ein beabsichtigter Reset gehört in einen expliziten <code>key</code>, nicht in eine zufällig neue Funktionsreferenz.</div>
+
+    <h2>Diagramm</h2>
+    <figure>
+      <div class="mermaid">
+flowchart TD
+  A["Parent-Render 1"] -- "erzeugt" --&gt; B["Typ: AddressFields₁"]
+  C["Parent-Render 2"] -- "erzeugt" --&gt; D["Typ: AddressFields₂"]
+  B -- "ungleich" --&gt; E["Unmount → neuer Mount → State-Reset"]
+  D -- "ungleich" --&gt; E
+      </div>
+      <figcaption>Fallback: Jeder Parent-Render erzeugt eine neue Funktionsreferenz. Weil React unterschiedliche Typen sieht, entfernt es den alten Teilbaum und montiert einen neuen mit frischem State.</figcaption>
+    </figure>
+
+    <h2>Fallstricke am Rand</h2>
+    <ul>
+      <li>Eine kleine Hilfsfunktion, die nur JSX zurückgibt und nicht als <code>&lt;Komponente /&gt;</code> gerendert wird, ist nicht automatisch ein neuer React-Typ. Hooks gehören dort trotzdem nicht hinein.</li>
+      <li>Ein Modul darf mehrere Komponenten enthalten. „Top-Level“ bedeutet außerhalb anderer Komponenten, nicht zwingend eine Datei pro Komponente.</li>
+      <li>Ein absichtlicher Remount verwirft auch Fokus, Auswahl, ungespeicherte Eingaben und alle Kind-States – nicht nur das gewünschte Feld.</li>
+    </ul>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Kopiere die fehlerhafte Variante in ein React-19.3-Projekt, tippe einen Städtenamen und schalte den Hinweis um. Erwartung: Das Feld wird leer; die Konsole zeigt Cleanup und Setup. Verschiebe danach <code>AddressFields</code> auf Modulebene und übergib <code>country</code> als Prop. Nun bleibt der Text beim Hinweis-Toggle erhalten. Ergänze zuletzt <code>key={country}</code> und wechsle das Land: Der Text wird nur noch bei dieser fachlich gewählten Grenze zurückgesetzt. Die Übung dauert etwa zehn Minuten.</p>
+
+    <h2>Verwandte Themen</h2>
+    <ul>
+      <li><strong><code>key</code> als State-Grenze:</strong> macht einen gewünschten Identitätswechsel explizit.</li>
+      <li><strong>State Colocation:</strong> bestimmt, ob der Entwurf im Feld, im Schritt oder im gesamten Formular leben soll.</li>
+      <li><strong>Effect-Cleanup:</strong> ein Remount startet nicht nur State neu, sondern beendet und erzeugt externe Synchronisierung.</li>
+      <li><strong>React Compiler und Lints:</strong> statische Komponentenformen geben Werkzeugen verlässliche Analysegrenzen.</li>
+    </ul>
+
+    <h2>Quellen</h2>
+    <ul>
+      <li><a href="https://react.dev/reference/eslint-plugin-react-hooks/lints/static-components">React: <code>static-components</code></a> – dynamische Definitionen erzeugen neue Typen und setzen State zurück.</li>
+      <li><a href="https://react.dev/learn/preserving-and-resetting-state">React: Preserving and Resetting State</a> – Zusammenhang von Position, Typ und State-Erhalt.</li>
+      <li><a href="https://react.dev/learn/your-first-component#nesting-and-organizing-components">React: Nesting and organizing components</a> – Komponenten auf Top-Level definieren und Daten per Props übergeben.</li>
+      <li><a href="https://react.dev/versions">React Versions</a> – React 19.3 als aktuelle Dokumentationsversion.</li>
+      <li><a href="https://www.typescriptlang.org/download/">TypeScript Download</a> – TypeScript 7.0 als aktuelle stabile Version.</li>
+      <li><a href="https://mermaid.js.org/intro/">Mermaid: CDN-Nutzung</a> – dokumentierter ESM-Pfad für die Diagramm-Einbindung.</li>
+    </ul>
+  </article>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 10.12.2026 | Eine Komponentenfunktion im Renderpfad ist bei jedem Render ein neuer Typ | React-Render-Verhalten | Tief;</p>
+    <p>Bereich-Rotation: heute React-Render-Verhalten → morgen z. B. TypeScript-Typsystem;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,theme:"neutral",securityLevel:"strict"});
+</script>
+</body>
+</html>
