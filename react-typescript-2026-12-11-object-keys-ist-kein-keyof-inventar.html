@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Object.keys ist kein Laufzeitinventar von keyof T</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f7f5;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deded8;--accent:#3157c8;--code:#f1f2f4;--note:#eef3ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101215;--paper:#17191d;--text:#ececec;--muted:#a8abb2;--line:#343840;--accent:#9ab0ff;--code:#22262d;--note:#1b2740}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 48px}h1,h2{font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.14;letter-spacing:-.025em}h1{font-size:clamp(2.45rem,7vw,4.2rem);margin:0 0 18px}h2{font-size:1.65rem;margin:2.7em 0 .65em}.subtitle{color:var(--muted);font:1.35rem/1.45 ui-sans-serif,system-ui,sans-serif;margin:0 0 18px}.meta{color:var(--muted);font:.9rem/1.5 ui-sans-serif,system-ui,sans-serif;border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:34px}p{margin:0 0 1.25em}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.88em}:not(pre)>code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;padding:20px;margin:1.45em 0;background:var(--code);border:1px solid var(--line);border-radius:10px;font:15px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}.callout{background:var(--note);border-left:4px solid var(--accent);padding:16px 20px;margin:1.6em 0}ul{padding-left:1.25em}li{margin:.55em 0}figure{margin:1.8em 0;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:auto}figcaption{color:var(--muted);font:italic .92rem/1.55 ui-sans-serif,system-ui,sans-serif;margin-top:12px}footer{color:var(--muted);font:.88rem/1.6 ui-sans-serif,system-ui,sans-serif}footer p{margin:.35em 0}hr{border:0;border-top:1px solid var(--line);margin:3.5em 0 1.5em}@media(max-width:600px){main{padding-top:42px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1><code>Object.keys</code> ist kein Laufzeitinventar von <code>keyof T</code></h1>
+      <p class="subtitle">Ein generisches <code>typedKeys</code> verspricht eine geschlossene Objektform, obwohl TypeScript meist nur einen Mindestvertrag kennt.</p>
+      <p class="meta">TypeScript-Typsystem · TypeScript 7.0.2 · Tief · ~8 min</p>
+    </header>
+
+    <p>Ein CSV-Export erhält einen Benutzer, iteriert dessen Keys und formatiert jede Spalte über eine typisierte Registry. In Tests funktioniert alles. Später kommt das Objekt direkt aus einer breiteren Repository-Schicht und enthält zusätzlich <code>passwordHash</code>. TypeScript meldet keinen Fehler, doch der Export stürzt bei <code>formatters[key]</code> ab – oder nimmt ein Feld mit, das die öffentliche Zeile nie besitzen sollte. Auslöser ist ein beliebter Helfer: <code>typedKeys&lt;T&gt;()</code>.</p>
+
+    <h2>TL;DR</h2>
+    <p><code>keyof T</code> beschreibt die bekannten Keys eines statischen Typs. <code>Object.keys(value)</code> liest dagegen die eigenen, aufzählbaren String-Keys des konkreten Laufzeitwerts. Weil TypeScript strukturell typisiert und Objektformen nicht versiegelt, darf ein Wert mehr Properties als <code>T</code> besitzen. Ein allgemeines <code>typedKeys&lt;T&gt;(): (keyof T)[]</code> behauptet daher zu viel. Verwende für Exporte, Formulare oder Serialisierung eine explizite Key-Liste als fachliche Quelle der Wahrheit.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest Generics, <code>keyof</code> und strukturelle Typisierung kennen. Das <a href="https://www.typescriptlang.org/docs/handbook/2/keyof-types.html">TypeScript-Handbuch definiert <code>keyof</code></a> als Union der Keys eines Objekttyps. Die offizielle <a href="https://github.com/microsoft/TypeScript/wiki/FAQ#why-doesnt-objectkeys-return-keyof-t">TypeScript-FAQ zu <code>Object.keys</code></a> erklärt ausdrücklich, dass Objektarten nicht geschlossen sind und der Rückgabetyp deshalb <code>string[]</code> bleibt.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p>Der Typ <code>PublicUser</code> sagt nicht: „Dieser Wert besitzt ausschließlich <code>id</code> und <code>displayName</code>.“ Er sagt: „Mindestens diese beiden Properties sind mit diesen Typen vorhanden.“ Ein breiteres Objekt kann einer schmaleren Variable zugewiesen werden. Genau das ist laut <a href="https://www.typescriptlang.org/docs/handbook/type-compatibility.html">Type Compatibility</a> die Grundregel struktureller Subtypisierung.</p>
+    <p><code>keyof PublicUser</code> bleibt trotzdem <code>"id" | "displayName"</code>. <code>Object.keys</code> sieht den statischen Typ nicht; es enumeriert den Wert. Beide Antworten sind korrekt – sie beantworten verschiedene Fragen. Die Assertion im Helper löscht diese Differenz nur aus der Compiler-Sicht.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p>Der Helper wirkt plausibel, weil jeder bekannte Key tatsächlich ein <code>keyof T</code> ist. Die umgekehrte Behauptung – jeder gelieferte Laufzeit-Key gehöre zu <code>keyof T</code> – folgt daraus aber nicht.</p>
+<pre><code>// export-user.ts – problematische, vollständig lauffähige Variante
+type PublicUser = {
+  id: string;
+  displayName: string;
+};
+
+function typedKeys&lt;T extends object&gt;(value: T): Array&lt;keyof T&gt; {
+  return Object.keys(value) as Array&lt;keyof T&gt;;
+}
+
+const formatters: Record&lt;keyof PublicUser, (value: string) =&gt; string&gt; = {
+  id: value =&gt; value,
+  displayName: value =&gt; value.trim(),
+};
+
+const databaseRow = {
+  id: "u-42",
+  displayName: " Ada ",
+  passwordHash: "secret-hash",
+};
+
+const publicUser: PublicUser = databaseRow; // strukturell zulässig
+
+const cells = typedKeys(publicUser).map(key =&gt;
+  formatters[key](publicUser[key])
+);
+
+console.log(cells); // TypeError bei "passwordHash"</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Zur Laufzeit enthält <code>publicUser</code> weiterhin drei eigene, aufzählbare Properties. <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/keys"><code>Object.keys</code> liefert laut MDN genau diese String-Keys</a>. Die Typannotation projiziert oder entfernt nichts. Der Helper markiert anschließend auch <code>"passwordHash"</code> fälschlich als <code>keyof PublicUser</code>. Dadurch hält TypeScript den Registry-Zugriff für vollständig, obwohl er <code>undefined</code> liefert.</p>
+    <p>Excess Property Checks retten das Muster nicht. Sie prüfen frische Objektliterale strenger; über eine Zwischenvariable sind zusätzliche Properties weiterhin kompatibel. Das ist dokumentiertes Verhalten, kein Loch, das ein clevererer Generic schließen könnte.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p>Wenn die Domäne eine feste Spaltenmenge verlangt, modellierst du genau diese Menge als Laufzeitwert. <code>satisfies</code> prüft jeden Eintrag gegen den statischen Vertrag, während das Tuple seine literalen Typen behält.</p>
+<pre><code>// export-user.ts – geschlossene fachliche Spaltenmenge
+type PublicUser = {
+  id: string;
+  displayName: string;
+};
+
+const PUBLIC_USER_COLUMNS = [
+  "id",
+  "displayName",
+] as const satisfies readonly (keyof PublicUser)[];
+
+type PublicUserColumn = typeof PUBLIC_USER_COLUMNS[number];
+
+const formatters: Record&lt;PublicUserColumn, (value: string) =&gt; string&gt; = {
+  id: value =&gt; value,
+  displayName: value =&gt; value.trim(),
+};
+
+export function exportUser(user: PublicUser): string {
+  return PUBLIC_USER_COLUMNS
+    .map(key =&gt; formatters[key](user[key]))
+    .join(",");
+}</code></pre>
+    <p>Der Trade-off ist eine zusätzliche Liste. Dafür benennt sie Reihenfolge, Freigabe und Umfang des Exports – Informationen, die <code>keyof</code> allein nicht enthält. Soll jede Property zwingend abgedeckt sein, ist alternativ ein lokal erzeugtes Objekt mit <code>satisfies Record&lt;keyof PublicUser, ...&gt;</code> sinnvoll. Ein lokal begrenztes Assertion-Wrapper kann vertretbar sein, wenn du die Objektform selbst erzeugst und als geschlossen kontrollierst; als universelle Utility verschiebt er die Beweislast unsichtbar zu jedem Aufrufer.</p>
+
+    <div class="callout"><strong>Entscheidungsregel:</strong> Brauchst du eine geschlossene Laufzeitmenge, modelliere sie als Laufzeitwert. Leite sie nicht aus einem offenen statischen Objekttyp ab.</div>
+
+    <h2>Diagramm</h2>
+    <figure>
+      <div class="mermaid">
+flowchart TD
+  A["Wert enthält Extra-Key"] --&gt; B["Object.keys: Laufzeitinventar"]
+  A --&gt; C["keyof T: statischer Mindestvertrag"]
+  B --&gt; D["Mengen können abweichen"]
+  C --&gt; D
+  D --&gt; E["Explizite fachliche Key-Liste"]
+      </div>
+      <figcaption>Fallback: Derselbe Wert kann zusätzliche Laufzeit-Keys besitzen, obwohl sein statischer Typ nur bekannte Mindest-Keys aufführt. Eine explizite Liste schließt diese Lücke an der fachlichen Grenze.</figcaption>
+    </figure>
+
+    <h2>Fallstricke am Rand</h2>
+    <ul>
+      <li><code>Object.keys</code> ignoriert Symbole und nicht aufzählbare Properties; <code>keyof</code> kann dagegen auch <code>number</code> oder <code>symbol</code> enthalten.</li>
+      <li><code>satisfies readonly (keyof T)[]</code> prüft gültige Einträge, aber nicht Vollständigkeit. Für Vollständigkeit eignet sich ein <code>Record&lt;keyof T, ...&gt;</code>.</li>
+      <li>Eine Key-Allowlist ersetzt keine Runtime-Validierung eingehender Daten. Sie begrenzt nur die nachfolgende Auswahl.</li>
+    </ul>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Kopiere beide Varianten in ein TypeScript-7.0.2-Projekt mit <code>strict: true</code>. Führe zuerst die Helper-Version aus: Der Compiler bleibt ruhig, Node wirft beim dritten Key einen <code>TypeError</code>. Ersetze danach die Schleife durch <code>PUBLIC_USER_COLUMNS</code>; die Ausgabe lautet <code>u-42,Ada</code>. Ergänze schließlich <code>"passwordHash"</code> im Tuple: <code>satisfies</code> muss den Eintrag ablehnen. Die Übung dauert etwa zehn Minuten.</p>
+
+    <h2>Verwandte Themen</h2>
+    <ul>
+      <li><strong>Excess Property Checks:</strong> erklären, warum frische Literale und Zwischenvariablen unterschiedlich diagnostiziert werden.</li>
+      <li><strong>Explizite DTO-Projektion:</strong> erzeugt neben einer sicheren Key-Menge auch eine neue Laufzeitform.</li>
+      <li><strong><code>Object.entries</code> und Korrelation:</strong> beim Destrukturieren können Schlüssel und Werttyp ihre Beziehung verlieren.</li>
+      <li><strong>Runtime-Schemas:</strong> sind nötig, wenn eine externe Quelle die Objektform tatsächlich versiegeln soll.</li>
+    </ul>
+
+    <h2>Quellen</h2>
+    <ul>
+      <li><a href="https://github.com/microsoft/TypeScript/wiki/FAQ#why-doesnt-objectkeys-return-keyof-t">TypeScript FAQ: Warum <code>Object.keys</code> nicht <code>(keyof T)[]</code> liefert</a>.</li>
+      <li><a href="https://www.typescriptlang.org/docs/handbook/2/keyof-types.html">TypeScript Handbook: <code>keyof</code></a>.</li>
+      <li><a href="https://www.typescriptlang.org/docs/handbook/type-compatibility.html">TypeScript Handbook: Type Compatibility</a>.</li>
+      <li><a href="https://www.typescriptlang.org/docs/handbook/2/objects.html#excess-property-checks">TypeScript Handbook: Excess Property Checks</a>.</li>
+      <li><a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Object/keys">MDN: <code>Object.keys</code></a>.</li>
+      <li><a href="https://github.com/microsoft/TypeScript/releases/tag/v7.0.2">TypeScript 7.0.2 Release</a> und <a href="https://github.com/mermaid-js/mermaid/releases/tag/mermaid%4012.4.1">Mermaid 12.4.1</a>.</li>
+    </ul>
+  </article>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 11.12.2026 | Object.keys ist kein Laufzeitinventar von keyof T | TypeScript-Typsystem | Tief;</p>
+    <p>Bereich-Rotation: heute TypeScript-Typsystem → morgen z. B. Datenzugriff &amp; Frontend-Architektur;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,theme:"neutral",securityLevel:"strict"});
+</script>
+</body>
+</html>
