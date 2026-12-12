@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ein Portal ist keine Event-Grenze</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f7f5;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deded8;--accent:#3157c8;--code:#f1f2f4;--note:#eef3ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101215;--paper:#17191d;--text:#ececec;--muted:#a8abb2;--line:#343840;--accent:#9ab0ff;--code:#22262d;--note:#1b2740}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 48px}h1,h2{font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.14;letter-spacing:-.025em}h1{font-size:clamp(2.45rem,7vw,4.2rem);margin:0 0 18px}h2{font-size:1.65rem;margin:2.7em 0 .65em}.subtitle{color:var(--muted);font:1.35rem/1.45 ui-sans-serif,system-ui,sans-serif;margin:0 0 18px}.meta{color:var(--muted);font:.9rem/1.5 ui-sans-serif,system-ui,sans-serif;border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:34px}p{margin:0 0 1.25em}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.88em}:not(pre)>code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;padding:20px;margin:1.45em 0;background:var(--code);border:1px solid var(--line);border-radius:10px;font:15px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}.callout{background:var(--note);border-left:4px solid var(--accent);padding:16px 20px;margin:1.6em 0}ul{padding-left:1.25em}li{margin:.55em 0}figure{margin:1.8em 0;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:auto}figcaption{color:var(--muted);font:italic .92rem/1.55 ui-sans-serif,system-ui,sans-serif;margin-top:12px}footer{color:var(--muted);font:.88rem/1.6 ui-sans-serif,system-ui,sans-serif}footer p{margin:.35em 0}hr{border:0;border-top:1px solid var(--line);margin:3.5em 0 1.5em}@media(max-width:600px){main{padding-top:42px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Ein Portal ist keine Event-Grenze</h1>
+      <p class="subtitle">Der Dialog liegt unter <code>document.body</code> und löst trotzdem den Click-Handler der Tabellenzeile aus – weil React-Ownership nicht aus der DOM-Position folgt.</p>
+      <p class="meta">React-Komponenten-APIs &amp; Frontend-Architektur · React 19.3 + TypeScript 7.0.2 · Tief · ~8 min</p>
+    </header>
+
+    <p>Eine Kundenzeile öffnet bei Klick die Detailansicht. Ihr Lösch-Button zeigt einen Bestätigungsdialog per Portal über der gesamten Seite. Beim Klick auf „Endgültig löschen“ passiert beides: Der Löschvorgang startet, und im Hintergrund öffnet sich wieder die Detailansicht. Im DOM liegt der Dialog außerhalb der Zeile. Im React-Baum ist er aber weiterhin ihr Kind.</p>
+
+    <h2>TL;DR</h2>
+    <p><code>createPortal</code> ändert nur, wo React die DOM-Knoten platziert. Context, Komponenten-Ownership und Event-Propagation folgen weiterhin dem React-Baum. Ein unter einer klickbaren Zeile erzeugter Portal-Dialog ist daher keine isolierte Interaktionszone. Für globale Overlays gehört der Dialog in einen App- oder Feature-Level-Host; die Zeile sendet nur einen expliziten Request mit der fachlichen ID. <code>stopPropagation</code> ist eine mögliche lokale Alternative, aber kein Ersatz für passende Ownership.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest React-Events, State-Lifting und Portals kennen. Die offizielle <a href="https://react.dev/reference/react-dom/createPortal"><code>createPortal</code>-Dokumentation</a> hält fest, dass ein Portal nur die physische DOM-Platzierung ändert und Events gemäß React-Baum propagieren. Ergänzend beschreibt <a href="https://react.dev/learn/responding-to-events">Responding to Events</a> Bubbling und <code>stopPropagation()</code>.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p>Eine Oberfläche besitzt gleichzeitig mindestens zwei relevante Strukturen. Der DOM-Baum entscheidet über Layout, Clipping und die Top-Layer-Nähe. Der React-Baum entscheidet, welche Komponente das JSX erzeugt, welchen Context es liest und welche React-Handler auf dem Weg nach oben liegen. Ein Portal entkoppelt diese Bäume gezielt, führt sie aber nicht wieder zusammen.</p>
+    <p>Darum ist die sichtbare Aussage „Der Dialog liegt außerhalb der Zeile“ für React-Events unvollständig. Solange <code>CustomerRow</code> das Portal rendert, bleibt dessen Inhalt ein React-Nachfahre der Zeile. Der Klick auf den Dialog-Button erreicht zuerst dessen Handler und danach den <code>onClick</code>-Handler der Zeile.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p>Die folgende Struktur ist realistisch: Die Zeile besitzt lokalen Dialog-State, weil sie auch den Lösch-Button rendert. Der Trigger stoppt das erste Bubbling; die Aktionen im späteren Portal tun das nicht automatisch.</p>
+<pre><code>// CustomerRow.tsx – problematischer Ausschnitt
+import { useState } from "react";
+import { createPortal } from "react-dom";
+
+type Customer = { id: string; name: string };
+
+export function CustomerRow(props: {
+  customer: Customer;
+  onOpen: (id: string) =&gt; void;
+  onDelete: (id: string) =&gt; void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+
+  return (
+    &lt;li onClick={() =&gt; props.onOpen(props.customer.id)}&gt;
+      &lt;span&gt;{props.customer.name}&lt;/span&gt;
+      &lt;button onClick={event =&gt; {
+        event.stopPropagation();
+        setConfirming(true);
+      }}&gt;Löschen&lt;/button&gt;
+
+      {confirming &amp;&amp; createPortal(
+        &lt;div role="dialog" aria-modal="true" aria-label="Kunde löschen"&gt;
+          &lt;button onClick={() =&gt; props.onDelete(props.customer.id)}&gt;
+            Endgültig löschen
+          &lt;/button&gt;
+        &lt;/div&gt;,
+        document.body
+      )}
+    &lt;/li&gt;
+  );
+}</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Das Portal-DOM ist ein Geschwister des App-Roots, aber das Portal-JSX bleibt unter <code>&lt;li onClick&gt;</code>. React dokumentiert diesen Fall ausdrücklich: Ein Klick innerhalb des Portals kann einen Handler auslösen, der das Portal im React-Baum umschließt. Beobachtbar sind doppelte Aktionen, schwer erklärbare Analytics-Events oder Navigation unter einem geöffneten Overlay.</p>
+    <p>Mehr <code>z-index</code>, ein anderer Portal-Container oder <code>position: fixed</code> ändern daran nichts. Sie beeinflussen Darstellung, nicht Ownership. Auch das native <code>&lt;dialog&gt;</code> löst die React-Abstammung allein nicht; es verbessert Top-Layer-, Inert- und Fokusverhalten, wenn es mit <code>showModal()</code> geöffnet wird.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p>Hebe die Overlay-Entscheidung an eine Grenze, die nicht unter dem Zeilen-Handler liegt. Die Zeile meldet nur die Absicht; der Host besitzt den ausgewählten Datensatz und rendert das Portal als Geschwister der Liste.</p>
+<pre><code>// CustomersPage.tsx – relevante, vollständig typisierte Struktur
+import { useState } from "react";
+import { createPortal } from "react-dom";
+
+type Customer = { id: string; name: string };
+
+function CustomerRow(props: {
+  customer: Customer;
+  onOpen: (id: string) =&gt; void;
+  onRequestDelete: (customer: Customer) =&gt; void;
+}) {
+  return (
+    &lt;li onClick={() =&gt; props.onOpen(props.customer.id)}&gt;
+      &lt;span&gt;{props.customer.name}&lt;/span&gt;
+      &lt;button onClick={event =&gt; {
+        event.stopPropagation();
+        props.onRequestDelete(props.customer);
+      }}&gt;Löschen&lt;/button&gt;
+    &lt;/li&gt;
+  );
+}
+
+function DeleteDialog(props: {
+  customer: Customer;
+  onConfirm: (id: string) =&gt; void;
+  onCancel: () =&gt; void;
+}) {
+  return createPortal(
+    &lt;div role="dialog" aria-modal="true" aria-label="Kunde löschen"&gt;
+      &lt;p&gt;{props.customer.name} wirklich löschen?&lt;/p&gt;
+      &lt;button onClick={() =&gt; props.onConfirm(props.customer.id)}&gt;Löschen&lt;/button&gt;
+      &lt;button onClick={props.onCancel}&gt;Abbrechen&lt;/button&gt;
+    &lt;/div&gt;,
+    document.body
+  );
+}
+
+export function CustomersPage({ customers }: { customers: Customer[] }) {
+  const [pendingDelete, setPendingDelete] = useState&lt;Customer | null&gt;(null);
+
+  return &lt;&gt;
+    &lt;ul&gt;{customers.map(customer =&gt;
+      &lt;CustomerRow key={customer.id} customer={customer}
+        onOpen={id =&gt; console.log("open", id)}
+        onRequestDelete={setPendingDelete} /&gt;
+    )}&lt;/ul&gt;
+    {pendingDelete &amp;&amp; &lt;DeleteDialog customer={pendingDelete}
+      onConfirm={id =&gt; console.log("delete", id)}
+      onCancel={() =&gt; setPendingDelete(null)} /&gt;}
+  &lt;/&gt;;
+}</code></pre>
+    <p>Der Preis ist angehobener State und eine explizite Komponenten-API. Dafür hat das Overlay eine nachvollziehbare Lebensdauer, und Zeilen verschwinden beim Filtern oder Virtualisieren nicht mitsamt ihrem Dialog. Als kleinere Alternative darf die Dialog-Oberfläche <code>event.stopPropagation()</code> aufrufen; React nennt das ausdrücklich. Diese Lösung koppelt die Sicherheit jedoch an jeden Einstiegspunkt des Overlays. Eine etablierte Dialog-Komponente oder natives <code>&lt;dialog&gt;</code> spart Fokus- und Inert-Logik, ändert aber nicht die notwendige React-Ownership.</p>
+
+    <div class="callout"><strong>Entscheidungsregel:</strong> Nutze Portals für physische DOM-Platzierung. Lege Event- und State-Ownership dort fest, wo die fachliche Interaktion leben soll.</div>
+
+    <h2>Diagramm</h2>
+    <figure>
+      <div class="mermaid">
+flowchart TD
+  A["Row besitzt onClick"] --&gt; B["Portal bleibt React-Kind der Row"]
+  B --&gt; C["Dialog-Klick erreicht Row"]
+  A -- "Request mit ID" --&gt; D["Dialog-Host auf Page-Ebene"]
+  D --&gt; E["Dialog ist React-Geschwister der Liste"]
+      </div>
+      <figcaption>Fallback: Bleibt das Portal React-Kind der Zeile, erreicht sein Klick den Zeilen-Handler. Ein Page-Level-Host verschiebt nicht nur das DOM, sondern auch die React-Ownership aus der Zeile heraus.</figcaption>
+    </figure>
+
+    <h2>Fallstricke am Rand</h2>
+    <ul>
+      <li><code>stopPropagation()</code> hält normale Bubble-Handler oberhalb auf, nicht bereits ausgeführte Capture-Handler.</li>
+      <li>Ein anderer Portal-Zielknoten während eines Updates erzeugt den Portal-Inhalt neu; halte den Host stabil.</li>
+      <li>Ein produktiver Dialog braucht Fokus-Rückgabe, Escape-Verhalten, Beschriftung und eine sichtbare Abbruchmöglichkeit.</li>
+    </ul>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Baue beide Varianten in einer React-19.3-App. Zähle Aufrufe von <code>onOpen</code> und <code>onDelete</code>. Klicke im verschachtelten Portal auf „Endgültig löschen“: Erwartung sind ein Delete- und ein unerwünschter Open-Aufruf. Verschiebe den Dialog danach auf Page-Ebene; nun darf nur Delete steigen. Ergänze testweise <code>stopPropagation</code> am Dialog-Container und vergleiche die lokale Reparatur mit der strukturellen Lösung. Die Übung dauert etwa zehn Minuten.</p>
+
+    <h2>Verwandte Themen</h2>
+    <ul>
+      <li><strong>Overlay-Manager:</strong> zentralisiert Stapelung, Escape-Handling und Fokus-Rückgabe mehrerer Dialoge.</li>
+      <li><strong>Event-Capture:</strong> erklärt, warum Analytics-Handler trotz gestopptem Bubbling laufen können.</li>
+      <li><strong>Native Dialoge:</strong> bringen Top Layer und Inert-Verhalten mit, benötigen aber weiterhin React-seitige Ownership.</li>
+      <li><strong>State-Lebensdauer:</strong> ein lokal gerendertes Overlay verschwindet, wenn sein Besitzer unmountet.</li>
+    </ul>
+
+    <h2>Quellen</h2>
+    <ul>
+      <li><a href="https://react.dev/reference/react-dom/createPortal">React: <code>createPortal</code></a> – DOM-Platzierung, Context und Event-Propagation.</li>
+      <li><a href="https://react.dev/learn/responding-to-events">React: Responding to Events</a> – Bubbling, Capture und <code>stopPropagation()</code>.</li>
+      <li><a href="https://react.dev/versions">React Versions</a> – React 19.3 als aktuelle Dokumentationsversion.</li>
+      <li><a href="https://www.typescriptlang.org/download/">TypeScript Download</a> – TypeScript 7.0 als aktuelle stabile Hauptversion.</li>
+      <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/HTMLDialogElement/showModal">MDN: <code>HTMLDialogElement.showModal()</code></a> – Top Layer und Inert-Verhalten.</li>
+      <li><a href="https://github.com/mermaid-js/mermaid/releases/tag/mermaid%4012.4.1">Mermaid 12.4.1</a> – Version der clientseitigen Diagramm-Einbindung.</li>
+    </ul>
+  </article>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 12.12.2026 | Ein Portal ist keine Event-Grenze | React-Komponenten-APIs &amp; Frontend-Architektur | Tief;</p>
+    <p>Bereich-Rotation: heute React-Komponenten-APIs &amp; Frontend-Architektur → morgen z. B. Datenzugriff &amp; Tests;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,theme:"neutral",securityLevel:"strict"});
+</script>
+</body>
+</html>
