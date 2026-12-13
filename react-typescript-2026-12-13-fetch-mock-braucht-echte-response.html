@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ein Fetch-Mock braucht eine echte Response</title>
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f7f5;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deded8;--accent:#3157c8;--code:#f1f2f4;--note:#eef3ff}
+    @media(prefers-color-scheme:dark){:root{--bg:#101215;--paper:#17191d;--text:#ececec;--muted:#a8abb2;--line:#343840;--accent:#9ab0ff;--code:#22262d;--note:#1b2740}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:18px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 48px}h1,h2{font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;line-height:1.14;letter-spacing:-.025em}h1{font-size:clamp(2.45rem,7vw,4.2rem);margin:0 0 18px}h2{font-size:1.65rem;margin:2.7em 0 .65em}.subtitle{color:var(--muted);font:1.35rem/1.45 ui-sans-serif,system-ui,sans-serif;margin:0 0 18px}.meta{color:var(--muted);font:.9rem/1.5 ui-sans-serif,system-ui,sans-serif;border-bottom:1px solid var(--line);padding-bottom:28px;margin-bottom:34px}p{margin:0 0 1.25em}a{color:var(--accent);text-underline-offset:3px}code{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.88em}:not(pre)>code{background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;padding:20px;margin:1.45em 0;background:var(--code);border:1px solid var(--line);border-radius:10px;font:15px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}.callout{background:var(--note);border-left:4px solid var(--accent);padding:16px 20px;margin:1.6em 0}ul{padding-left:1.25em}li{margin:.55em 0}figure{margin:1.8em 0;padding:20px;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:auto}figcaption{color:var(--muted);font:italic .92rem/1.55 ui-sans-serif,system-ui,sans-serif;margin-top:12px}footer{color:var(--muted);font:.88rem/1.6 ui-sans-serif,system-ui,sans-serif}footer p{margin:.35em 0}hr{border:0;border-top:1px solid var(--line);margin:3.5em 0 1.5em}@media(max-width:600px){main{padding-top:42px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Ein Fetch-Mock braucht eine echte Response</h1>
+      <p class="subtitle">Wenn dein Test nur <code>json()</code> nachbaut, prüft er nicht den Fetch-Vertrag, sondern ein bequemeres Fantasieprotokoll.</p>
+      <p class="meta">Datenzugriff &amp; Tests · TypeScript 7.0.2 + Fetch API · Tief · ~8 min</p>
+    </header>
+
+    <p>Ein Profil-Loader läuft seit Monaten. Dann ergänzt jemand Telemetrie: Die empfangene Payload wird protokolliert und anschließend an die React-Schicht zurückgegeben. Alle Unit-Tests bleiben grün; im Browser scheitert jeder Request mit einem <code>TypeError</code>. Der Test-Mock erlaubte zwei Aufrufe von <code>json()</code>. Eine echte <code>Response</code> besitzt dagegen einen Body-Stream, der nach dem ersten Lesen verbraucht ist.</p>
+
+    <h2>TL;DR</h2>
+    <p>Ersetze im Test die Transportfunktion, nicht ihren Plattformvertrag. Injiziere eine Funktion vom Typ <code>typeof fetch</code> und lasse sie eine echte <code>Response</code> zurückgeben. So bleiben Status, Header, <code>ok</code>, Parsingfehler und der einmalige Body-Verbrauch Teil des Tests. Ein Objekt-Cast zu <code>Response</code> beweist lediglich, dass TypeScript den Test nicht weiter prüft.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest Dependency Injection, Fetch und Vitest kennen. MDN dokumentiert, dass <a href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch">Request- und Response-Bodies Streams sind und nicht zweimal gelesen werden können</a>. <a href="https://developer.mozilla.org/en-US/docs/Web/API/Response/bodyUsed"><code>bodyUsed</code></a> zeigt diesen Laufzeitzustand an; der <a href="https://fetch.spec.whatwg.org/#body-mixin">Fetch Standard</a> verlangt bei einem unbrauchbaren Body ein abgelehntes Promise mit <code>TypeError</code>.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p><code>Response</code> ist kein passiver Datenträger. Das Objekt kapselt ein zustandsbehaftetes Protokoll. Vor dem Lesen ist <code>bodyUsed</code> falsch, danach wahr. TypeScript bildet diesen Übergang nicht ab: Der statische Typ bleibt in beiden Zuständen <code>Response</code>. Genau deshalb muss das Testobjekt die Laufzeitsemantik tragen.</p>
+    <div class="callout"><strong>Die Designentscheidung:</strong> Fake die I/O-Grenze, aber verwende echte Wert- und Protokollobjekte der Web-Plattform.</div>
+
+    <h2>So macht man es falsch</h2>
+    <p>Der Loader enthält einen echten Fehler: Die neue Audit-Funktion konsumiert den Body, bevor derselbe Body als Rückgabewert gelesen wird. Der handgebaute Mock macht beide Lesevorgänge beliebig wiederholbar.</p>
+<pre><code>// profile.ts – fehlerhafter Produktionscode
+export type Profile = { id: string; displayName: string };
+export type Fetcher = typeof fetch;
+
+export async function loadProfile(
+  id: string,
+  fetcher: Fetcher = fetch,
+): Promise&lt;Profile&gt; {
+  const response = await fetcher(`/api/profiles/${id}`);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  console.debug("audit", await response.json()); // erster Verbrauch
+  return await response.json() as Profile;        // zweiter Verbrauch
+}</code></pre>
+<pre><code>// profile.bad.test.ts – kompiliert, bildet Fetch aber nicht ab
+import { expect, it, vi } from "vitest";
+import { loadProfile, type Fetcher } from "./profile";
+
+it("lädt ein Profil", async () =&gt; {
+  const payload = { id: "42", displayName: "Ada" };
+  const fetcher = vi.fn(async () =&gt; ({
+    ok: true,
+    status: 200,
+    json: async () =&gt; payload,
+  } as unknown as Response)) as Fetcher;
+
+  await expect(loadProfile("42", fetcher)).resolves.toEqual(payload);
+});</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Der doppelte Cast entfernt die strukturelle Prüfung genau dort, wo Verhalten wichtig ist. Das Fake besitzt weder einen Body-Stream noch echte Header oder die Statuslogik von <code>ok</code>. Es antwortet auf jeden <code>json()</code>-Aufruf mit einem neuen Promise und lässt damit unmögliche Abläufe bestehen.</p>
+    <p>Das sichtbare Symptom ist ein Test, der eine im Browser stets fehlschlagende Funktion freigibt. Weitere Abweichungen entstehen bei 404-Antworten: <code>fetch</code> verwirft dafür nicht automatisch sein Promise, sondern liefert eine <code>Response</code> mit <code>ok === false</code>. Auch diese Unterscheidung verschwindet leicht in frei erfundenen Objekten.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p>Die Produktionsfunktion parst genau einmal und verwendet anschließend den Wert. Der Test ersetzt nur den Transport und konstruiert seine Antwort mit der Web-API.</p>
+<pre><code>// profile.ts – korrigierter Kern
+export async function loadProfile(
+  id: string,
+  fetcher: Fetcher = fetch,
+): Promise&lt;Profile&gt; {
+  const response = await fetcher(`/api/profiles/${id}`);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+
+  const profile = await response.json() as Profile;
+  console.debug("audit", profile);
+  return profile;
+}
+
+// profile.test.ts – echte Response, gefakter Transport
+import { expect, it, vi } from "vitest";
+import { loadProfile, type Fetcher } from "./profile";
+
+it("behält die Body-Semantik der Plattform", async () =&gt; {
+  const payload = { id: "42", displayName: "Ada" };
+  const fetcher: Fetcher = vi.fn(async () =&gt; new Response(
+    JSON.stringify(payload),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  ));
+
+  await expect(loadProfile("42", fetcher)).resolves.toEqual(payload);
+});</code></pre>
+    <p>Dieses Muster bleibt ein Unit-Test: CORS, Service Worker und echte Netzwerkfehler deckt es nicht ab. Für solche Fälle ist Request-Interception, etwa mit Mock Service Worker, die stärkere Alternative; auch Vitest empfiehlt für HTTP-Requests diesen Ansatz. Der Trade-off sind mehr Setup und langsamere, breitere Tests. Eine kleine Suite darf beide Ebenen kombinieren: schnelle injizierte Fetcher für Fachzweige, wenige Boundary-Tests für den vollständigen Request-Pfad.</p>
+
+    <h2>Diagramm</h2>
+    <figure>
+      <div class="mermaid">
+flowchart TD
+  A["Test ersetzt fetch"] -- "Objekt-Cast" --&gt; B["Fantasie-Response"]
+  B --&gt; C["Doppeltes json() bleibt grün"]
+  A -- "new Response" --&gt; D["Echter Body-Zustand"]
+  D --&gt; E["Zweiter Verbrauch scheitert"]
+      </div>
+      <figcaption>Fallback: Ein frei gebautes Objekt verliert die Zustandsmaschine des Bodys. Eine echte Response lässt den Test denselben einmaligen Verbrauch beobachten wie die Laufzeit.</figcaption>
+    </figure>
+
+    <h2>Fallstricke am Rand</h2>
+    <ul>
+      <li><code>Response.json()</code> validiert keine fachliche Struktur; externe Daten bleiben an der Grenze <code>unknown</code>.</li>
+      <li>Ein global gestubbtes <code>fetch</code> muss nach jedem Test zurückgesetzt werden; Injection vermeidet diese geteilte Zustandsquelle.</li>
+      <li>Node- und Browser-Laufzeiten können bei CORS und Netzwerkfehlern abweichen; teste solche Regeln im passenden Environment.</li>
+    </ul>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Lege die fehlerhafte Funktion und beide Tests in ein Vitest-Projekt. Der Objekt-Mock wird grün. Ersetze ihn durch <code>new Response(...)</code>; nun scheitert der Test beim zweiten <code>json()</code>. Prüfe zusätzlich <code>response.bodyUsed</code> vor und nach dem ersten Lesen. Parse danach nur einmal und führe denselben Test erneut aus. Erwartung: grün, ohne den Testvertrag abzuschwächen. Das dauert etwa zehn Minuten.</p>
+
+    <h2>Verwandte Themen</h2>
+    <ul>
+      <li><strong>Runtime-Validierung:</strong> schließt die verbleibende Lücke zwischen gültigem JSON und gültigen Domänendaten.</li>
+      <li><strong>Mock Service Worker:</strong> testet URL, Methode und Header, ohne den Anwendungscode auf einen Fetcher-Parameter zuzuschneiden.</li>
+      <li><strong>Response.clone():</strong> ist nötig, wenn tatsächlich mehrere Verbraucher dieselben Bytes benötigen.</li>
+      <li><strong>Contract Tests:</strong> prüfen zusätzlich, ob der echte Server den im Frontend angenommenen Vertrag erfüllt.</li>
+    </ul>
+
+    <h2>Quellen</h2>
+    <ul>
+      <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch">MDN: Using the Fetch API</a> – Statusbehandlung und einmalig lesbare Body-Streams.</li>
+      <li><a href="https://developer.mozilla.org/en-US/docs/Web/API/Response/bodyUsed">MDN: <code>Response.bodyUsed</code></a> – beobachtbarer Verbrauchszustand.</li>
+      <li><a href="https://fetch.spec.whatwg.org/#body-mixin">WHATWG Fetch Standard: Body mixin</a> – normatives Verhalten beim Konsumieren.</li>
+      <li><a href="https://vitest.dev/guide/mocking/globals.html">Vitest: Mocking Globals</a> – Lebensdauer globaler Stubs.</li>
+      <li><a href="https://main.vitest.dev/guide/learn/testing-in-practice">Vitest: Testing in Practice</a> – HTTP-Interception als Alternative zum direkten Fetch-Mock.</li>
+      <li><a href="https://www.typescriptlang.org/docs/handbook/release-notes/typescript-7-0.html">TypeScript 7.0 Release Notes</a> – Versionsbezug.</li>
+      <li><a href="https://github.com/mermaid-js/mermaid/releases/tag/mermaid%4012.4.1">Mermaid 12.4.1</a> – Version der Diagramm-Einbindung.</li>
+    </ul>
+  </article>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 13.12.2026 | Ein Fetch-Mock braucht eine echte Response | Datenzugriff &amp; Tests | Tief;</p>
+    <p>Bereich-Rotation: heute Datenzugriff &amp; Tests → morgen z. B. TypeScript-Typsystem;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,theme:"neutral",securityLevel:"strict"});
+</script>
+</body>
+</html>
