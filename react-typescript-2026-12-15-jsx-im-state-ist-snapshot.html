@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ein React-Element im State ist ein UI-Snapshot</title>
+  <meta name="description" content="Warum JSX im React-State veraltete Props konserviert und eine stabile ID meist das bessere Zustandsmodell ist.">
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f6f3;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deddd9;--accent:#2457c5;--code:#f1f3f5;--note:#f2f5fb}
+    @media(prefers-color-scheme:dark){:root{--bg:#111315;--paper:#181b1f;--text:#eceae5;--muted:#aaa8a2;--line:#34383d;--accent:#8eafff;--code:#22262b;--note:#1d2638}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Georgia,"Times New Roman",serif;font-size:19px;line-height:1.72}
+    main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 80px}header{margin-bottom:46px}h1{font-family:system-ui,sans-serif;font-size:clamp(2.35rem,7vw,4.4rem);line-height:1.04;letter-spacing:-.045em;margin:0 0 22px}
+    .subtitle{font-size:1.3rem;line-height:1.5;color:var(--muted);margin:0 0 18px}.meta{font:500 .84rem/1.5 system-ui,sans-serif;color:var(--muted);letter-spacing:.02em}
+    h2{font-family:system-ui,sans-serif;font-size:1.65rem;line-height:1.2;letter-spacing:-.02em;margin:54px 0 18px}p{margin:0 0 24px}a{color:var(--accent);text-underline-offset:3px}
+    code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:12px;padding:20px;margin:26px 0;font-size:.82rem;line-height:1.55}pre code{background:none;padding:0}
+    .label{font:600 .76rem/1.4 system-ui,sans-serif;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:-17px}.note,.fallback{background:var(--note);border-left:4px solid var(--accent);padding:18px 20px;margin:28px 0}.compact p{margin-bottom:13px}.diagram{overflow-x:auto;border:1px solid var(--line);border-radius:12px;padding:18px;margin:26px 0;background:var(--paper)}
+    hr{border:0;border-top:1px solid var(--line);margin:58px 0 28px}.history{font:400 .86rem/1.6 system-ui,sans-serif;color:var(--muted)}.history p{margin:0 0 8px}
+    @media(max-width:600px){main{padding-top:42px}body{font-size:18px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Ein React-Element im State ist ein UI-Snapshot</h1>
+      <p class="subtitle">Speichere die Identität deiner Auswahl – nicht das JSX, das sie einmal dargestellt hat.</p>
+      <p class="meta">React-State-Modellierung · React 19.3 + TypeScript 7.0.2 · Tief · ~8 min</p>
+    </header>
+
+    <p>Im Nutzerverzeichnis öffnet ein Klick rechts einen Editor. Während er offen ist, aktualisiert eine Revalidierung den gewählten Nutzer von Revision 17 auf 18. Die Liste zeigt sofort den neuen Namen, der Editor aber weiterhin Revision 17. Kein Effect fehlt, kein Memo blockiert den Render. Der Fehler steckt früher: Im State liegt bereits <em>fertiges JSX</em>.</p>
+
+    <h2>TL;DR</h2>
+    <p>Ein React-Element ist ein unveränderliches Objekt, das Komponententyp und Props eines bestimmten Renderzeitpunkts beschreibt. Legst du dieses Objekt in State, konservierst du diese Props. Für eine Auswahl speicherst du deshalb meist nur eine stabile ID und leitest im Renderpfad den aktuellen Datensatz sowie das JSX daraus ab. JSX im State ist nur dann passend, wenn du bewusst einen visuellen Snapshot festhalten willst.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest <a href="https://react.dev/learn/state-as-a-snapshot">State als Snapshot</a>, <a href="https://react.dev/learn/choosing-the-state-structure">React-Regeln zur State-Struktur</a> und TypeScripts <a href="https://www.typescriptlang.org/docs/handbook/2/narrowing.html">Narrowing</a> kennen. Der Artikel bezieht sich auf React 19.3; die beschriebene Element-Semantik ist keine Besonderheit dieser Version.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p><code>&lt;UserEditor user={user} /&gt;</code> ist weder ein DOM-Knoten noch die laufende Komponente. Der Ausdruck erzeugt ein React-Element: eine Beschreibung mit <code>type</code>, <code>key</code> und <code>props</code>. React dokumentiert Elemente und ihre Props ausdrücklich als unveränderlich. Ein späterer Render des Elternteils verändert daher nicht rückwirkend das bereits gespeicherte Element.</p>
+    <p>Das eigentliche Zustandsmodell lautet nicht „dieser Editor ist offen“, sondern „Nutzer <code>u-42</code> ist ausgewählt“. Die ID bleibt stabil, während der Datensatz neue Revisionen annehmen darf. Wenn du diese Identität speicherst, kann jeder Render die aktuelle Wahrheit aus der aktuellen Collection lesen.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p class="label">Lauffähiger Ausschnitt – problematische Variante</p>
+    <pre><code>import { useState, type ReactElement } from "react";
+
+type User = { id: string; name: string; revision: number };
+
+function UserEditor({ user }: { user: User }) {
+  return &lt;output&gt;{user.name} · v{user.revision}&lt;/output&gt;;
+}
+
+export function UsersPage() {
+  const [users, setUsers] = useState&lt;User[]&gt;([
+    { id: "u-42", name: "Ada", revision: 17 },
+  ]);
+  const [panel, setPanel] = useState&lt;ReactElement | null&gt;(null);
+
+  function open(user: User) {
+    setPanel(&lt;UserEditor user={user} /&gt;);
+  }
+
+  function revalidate() {
+    setUsers(current =&gt; current.map(user =&gt;
+      user.id === "u-42"
+        ? { ...user, name: "Ada Lovelace", revision: 18 }
+        : user
+    ));
+  }
+
+  return &lt;&gt;
+    &lt;button onClick={() =&gt; open(users[0])}&gt;Öffnen&lt;/button&gt;
+    &lt;button onClick={revalidate}&gt;Revalidieren&lt;/button&gt;
+    &lt;p&gt;Liste: {users[0].name} · v{users[0].revision}&lt;/p&gt;
+    &lt;aside&gt;{panel}&lt;/aside&gt;
+  &lt;/&gt;;
+}</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Beim Öffnen entsteht ein Element, dessen <code>props.user</code> auf das Objekt der Revision 17 zeigt. <code>revalidate</code> ersetzt dieses Nutzerobjekt korrekt durch ein neues. Der Elternteil rendert erneut, aber <code>panel</code> enthält weiterhin exakt die frühere Elementbeschreibung. React hat keine fachliche Regel, nach der es die Props darin aus <code>users</code> neu zusammensetzen dürfte.</p>
+    <p>Beobachtbar sind zwei gleichzeitig plausible Oberflächen: Liste und Editor zeigen verschiedene Revisionen. Zusätzliche Effects verschärfen das Modell meist nur, weil sie zwei Zustände nachträglich synchron halten sollen. React empfiehlt stattdessen, redundanten State zu vermeiden und bei einer Auswahl eher ID oder Index als das ganze ausgewählte Objekt zu speichern.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p class="label">Lauffähiger Ausschnitt – Identität speichern, Ansicht ableiten</p>
+    <pre><code>import { useState } from "react";
+
+type User = { id: string; name: string; revision: number };
+
+export function UsersPage() {
+  const [users, setUsers] = useState&lt;User[]&gt;([
+    { id: "u-42", name: "Ada", revision: 17 },
+  ]);
+  const [selectedId, setSelectedId] = useState&lt;string | null&gt;(null);
+
+  const selectedUser = selectedId === null
+    ? null
+    : users.find(user =&gt; user.id === selectedId) ?? null;
+
+  // revalidate wie oben
+  return &lt;&gt;
+    &lt;button onClick={() =&gt; setSelectedId(users[0].id)}&gt;Öffnen&lt;/button&gt;
+    &lt;p&gt;Liste: {users[0].name} · v{users[0].revision}&lt;/p&gt;
+    &lt;aside&gt;
+      {selectedUser &amp;&amp; &lt;UserEditor user={selectedUser} /&gt;}
+    &lt;/aside&gt;
+  &lt;/&gt;;
+}</code></pre>
+    <p>Der Preis ist, dass jeder Render die Auswahl auflösen muss. Bei großen Collections bietet sich eine bereits vorhandene Map oder ein normalisierter Store an; eine Performanceaussage ergibt sich daraus erst nach Messung. Außerdem darf ein Formular bewusst einen Entwurf gegen Server-Updates isolieren. Dann speicherst du aber fachliche Snapshot-Daten wie <code>{ userId, baseRevision, draft }</code> – nicht JSX. So werden Ownership und Konfliktstrategie explizit.</p>
+    <p>Eine legitime Alternative ist ein statischer Hinweis, dessen Wortlaut beim Auslösen eingefroren bleiben soll. Auch dort ist ein Datenobjekt häufig leichter zu testen und zu serialisieren. Für reine Komposition können dagegen <code>children</code>, Render-Props oder ein gespeicherter Komponententyp sinnvoll sein; sie sind nicht dasselbe wie ein bereits erzeugtes Element mit alten Props.</p>
+
+    <h2>Diagramm</h2>
+    <div class="diagram">
+      <pre class="mermaid">flowchart LR
+  A[Auswahlklick] --> B{State-Modell}
+  B -->|Element| C[Props v17]
+  B -->|ID| D[Aktueller User]
+  D --> E[JSX v18]</pre>
+    </div>
+    <p class="fallback">Falls das Diagramm nicht gerendert wird: Der Auswahlklick kann entweder ein fertiges Element mit Props der Revision 17 speichern oder nur die ID. Die ID wird beim nächsten Render gegen den aktuellen Nutzer aufgelöst und erzeugt JSX der Revision 18.</p>
+
+    <h2>Fallstricke am Rand</h2>
+    <div class="compact">
+      <p><strong>Gelöschte Auswahl:</strong> <code>find</code> darf <code>undefined</code> liefern; schließe das Panel oder zeige einen fachlichen Leerzustand.</p>
+      <p><strong>Index statt ID:</strong> Ein Index ist nur stabil, solange Sortierung und Filterung die Position nicht verändern.</p>
+      <p><strong>Entwurfsdaten:</strong> Live-Daten und lokale Formulare brauchen eine bewusste Merge- oder Konfliktregel.</p>
+    </div>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Baue beide Varianten in einem kleinen React-19.3-Projekt. Öffne zuerst den Editor, ersetze danach den Nutzer per funktionalem State-Update durch Revision 18 und protokolliere Liste sowie Panel. In fünf bis zehn Minuten solltest du sehen: Die Element-Variante bleibt auf Revision 17, die ID-Variante zeigt 18. Ergänze anschließend das Löschen des ausgewählten Nutzers; die korrekte Variante macht diesen Zustand direkt behandelbar.</p>
+
+    <h2>Verwandte Themen</h2>
+    <div class="compact">
+      <p><strong>Normalisierter State:</strong> Eine ID-Auswahl wird besonders klar, wenn Entitäten zentral nach ID adressierbar sind.</p>
+      <p><strong>Formular-Ownership:</strong> Entscheide ausdrücklich, wann Serverdaten zu einem lokalen Entwurf werden.</p>
+      <p><strong><code>key</code> als State-Grenze:</strong> Eine wechselnde Identität kann lokalen Komponenten-State gezielt zurücksetzen.</p>
+      <p><strong>Abgeleitete Werte:</strong> Was aus aktuellem State berechenbar ist, braucht meist keinen zweiten synchronisierten State.</p>
+    </div>
+
+    <h2>Quellen</h2>
+    <div class="compact">
+      <p><a href="https://react.dev/reference/react/createElement">React: <code>createElement</code></a> – Form und Unveränderlichkeit von React-Elementen.</p>
+      <p><a href="https://react.dev/learn/state-as-a-snapshot">React: State as a Snapshot</a> – Rendern erzeugt eine Momentaufnahme der UI.</p>
+      <p><a href="https://react.dev/learn/choosing-the-state-structure">React: Choosing the State Structure</a> – redundanten State vermeiden und Auswahl über ID modellieren.</p>
+      <p><a href="https://react.dev/versions">React: Versions</a> – Versionsbezug React 19.3.</p>
+      <p><a href="https://www.typescriptlang.org/docs/handbook/2/narrowing.html">TypeScript Handbook: Narrowing</a> – sichere Behandlung von <code>null</code> und fehlenden Treffern.</p>
+    </div>
+
+    <hr>
+    <footer class="history">
+      <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 15.12.2026 | Ein React-Element im State ist ein UI-Snapshot | React-State-Modellierung | Tief;</p>
+      <p>Bereich-Rotation: heute React-State-Modellierung → morgen z. B. Datenzugriff &amp; Frontend-Architektur;</p>
+      <p>Unsicher geblieben: nichts.</p>
+    </footer>
+  </article>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</body>
+</html>
