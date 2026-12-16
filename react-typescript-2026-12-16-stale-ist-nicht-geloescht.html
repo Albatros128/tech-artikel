@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stale ist nicht dasselbe wie gelöscht</title>
+  <meta name="description" content="Warum ein Frontend-Cache getrennte Fristen für Aktualität und Aufbewahrung braucht.">
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f6f3;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deddd9;--accent:#2457c5;--code:#f1f3f5;--note:#f2f5fb}
+    @media(prefers-color-scheme:dark){:root{--bg:#111315;--paper:#181b1f;--text:#eceae5;--muted:#aaa8a2;--line:#34383d;--accent:#8eafff;--code:#22262b;--note:#1d2638}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Georgia,"Times New Roman",serif;font-size:19px;line-height:1.72}
+    main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 80px}header{margin-bottom:46px}h1{font-family:system-ui,sans-serif;font-size:clamp(2.35rem,7vw,4.4rem);line-height:1.04;letter-spacing:-.045em;margin:0 0 22px}
+    .subtitle{font-size:1.3rem;line-height:1.5;color:var(--muted);margin:0 0 18px}.meta{font:500 .84rem/1.5 system-ui,sans-serif;color:var(--muted);letter-spacing:.02em}
+    h2{font-family:system-ui,sans-serif;font-size:1.65rem;line-height:1.2;letter-spacing:-.02em;margin:54px 0 18px}p{margin:0 0 24px}a{color:var(--accent);text-underline-offset:3px}
+    code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:12px;padding:20px;margin:26px 0;font-size:.82rem;line-height:1.55}pre code{background:none;padding:0}
+    .label{font:600 .76rem/1.4 system-ui,sans-serif;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:-17px}.note,.fallback{background:var(--note);border-left:4px solid var(--accent);padding:18px 20px;margin:28px 0}.compact p{margin-bottom:13px}.diagram{overflow-x:auto;border:1px solid var(--line);border-radius:12px;padding:18px;margin:26px 0;background:var(--paper)}
+    hr{border:0;border-top:1px solid var(--line);margin:58px 0 28px}.history{font:400 .86rem/1.6 system-ui,sans-serif;color:var(--muted)}.history p{margin:0 0 8px}
+    @media(max-width:600px){main{padding-top:42px}body{font-size:18px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Stale ist nicht dasselbe wie gelöscht</h1>
+      <p class="subtitle">Ein Frontend-Cache braucht getrennte Fristen für Aktualität und Aufbewahrung.</p>
+      <p class="meta">Datenzugriff &amp; Frontend-Architektur · React 19.3 + TypeScript 7.0.2 · Tief · ~8 min</p>
+    </header>
+
+    <p>Du öffnest ein Kundenprofil, wechselst kurz zur Auftragsliste und kehrst nach 31 Sekunden zurück. Der Cache hat eine TTL von 30 Sekunden. Obwohl die eben gelesenen Profildaten noch im Speicher sein könnten, zeigt die Anwendung wieder einen leeren Ladezustand. Der Cache hat „nicht mehr garantiert aktuell“ mit „nicht mehr verwendbar“ verwechselt.</p>
+
+    <h2>TL;DR</h2>
+    <p>Frische und Aufbewahrung beantworten verschiedene Fragen. Die Frischefrist bestimmt, ob Daten ohne Netzwerkzugriff als aktuell gelten. Die Aufbewahrungsfrist bestimmt, wie lange sie als sofortiger, möglicherweise veralteter Ausgangspunkt erhalten bleiben. Modellierst du beides mit einem einzigen <code>expiresAt</code>, erzwingst du beim Übergang zu <em>stale</em> unnötig einen Cache-Miss. Nutze stattdessen mindestens <code>fresh</code>, <code>stale</code> und <code>miss</code>.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest TypeScripts <a href="https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions">discriminated unions</a>, Reacts <a href="https://react.dev/reference/react/useEffect">Effect-Cleanup</a> und die Grundidee von HTTP-Caching kennen. MDN erläutert <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control#max-age">Frische mit <code>max-age</code></a> sowie <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control#stale-while-revalidate"><code>stale-while-revalidate</code></a>.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p>Ein abgelaufener Frischenachweis entwertet nicht automatisch die Nutzdaten. Er ändert zunächst nur die Entscheidung, ob du dem Wert ohne Rückfrage vertrauen darfst. Genau diese Trennung steckt auch in HTTP: Eine Antwort kann gespeichert bleiben, obwohl sie stale ist; unter ausdrücklich erlaubten Bedingungen darf ein Cache sie ausliefern und parallel revalidieren.</p>
+    <p>Für den Anwendungscache folgt daraus eine kleine, aber folgenreiche API-Entscheidung: <code>read()</code> liefert nicht <code>T | undefined</code>, sondern einen typisierten Zustand. Damit kann die UI alte Daten sichtbar halten, einen Refresh-Indikator zeigen und nur bei einem echten Miss auf eine leere Ladeansicht wechseln.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p class="label">Lauffähiger TypeScript-Ausschnitt – eine Frist für zwei Bedeutungen</p>
+    <pre><code>type Entry&lt;T&gt; = { value: T; expiresAt: number };
+
+class SingleTtlCache&lt;T&gt; {
+  #entries = new Map&lt;string, Entry&lt;T&gt;&gt;();
+
+  write(key: string, value: T, now: number) {
+    this.#entries.set(key, { value, expiresAt: now + 30_000 });
+  }
+
+  read(key: string, now: number): T | undefined {
+    const entry = this.#entries.get(key);
+    if (!entry || now &gt; entry.expiresAt) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+}</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Nach 30 Sekunden kennt diese API nur noch <code>undefined</code>. Der Aufrufer kann nicht unterscheiden, ob das Profil nie geladen wurde oder gerade eine Sekunde zu alt ist. Beide Fälle führen typischerweise zu demselben Loading-Screen. Gleichzeitig geht der Wert als Fallback verloren, falls die Revalidierung langsam ist oder fehlschlägt.</p>
+    <p>Das ist kein behaupteter Performancegewinn, sondern zunächst beobachtbares Verhalten: Mit einer künstlich verzögerten Antwort kannst du messen, wie lange die Oberfläche ohne Profildaten bleibt. Ob das relevant ist, hängt von Datenart, Latenz und Produktanforderung ab. Bei Kontoständen oder Berechtigungen kann selbst kurzes Anzeigen alter Daten unzulässig sein; dann ist blockierende Revalidierung die richtige Politik.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p class="label">Lauffähiger TypeScript-Ausschnitt – Frische und Aufbewahrung trennen</p>
+    <pre><code>type CacheRead&lt;T&gt; =
+  | { kind: "miss" }
+  | { kind: "fresh"; value: T }
+  | { kind: "stale"; value: T };
+
+type Entry&lt;T&gt; = { value: T; writtenAt: number };
+
+class TwoWindowCache&lt;T&gt; {
+  #entries = new Map&lt;string, Entry&lt;T&gt;&gt;();
+
+  constructor(
+    private freshForMs: number,
+    private retainForMs: number,
+  ) {
+    if (retainForMs &lt; freshForMs) throw new RangeError("retention &lt; freshness");
+  }
+
+  write(key: string, value: T, now: number) {
+    this.#entries.set(key, { value, writtenAt: now });
+  }
+
+  read(key: string, now: number): CacheRead&lt;T&gt; {
+    const entry = this.#entries.get(key);
+    if (!entry) return { kind: "miss" };
+
+    const age = Math.max(0, now - entry.writtenAt);
+    if (age &lt;= this.freshForMs) return { kind: "fresh", value: entry.value };
+    if (age &lt;= this.retainForMs) return { kind: "stale", value: entry.value };
+
+    this.#entries.delete(key);
+    return { kind: "miss" };
+  }
+}</code></pre>
+    <p>Ein React-Adapter kann bei <code>fresh</code> sofort rendern, bei <code>stale</code> rendern und im Hintergrund laden sowie bei <code>miss</code> einen leeren Ladezustand zeigen. Der Netzwerk-Effect braucht weiterhin Cleanup, weil Antworten in anderer Reihenfolge eintreffen können; React weist bei manuellem Fetching ausdrücklich auf diesen Aufwand hin.</p>
+    <p>Die Trade-offs bleiben sichtbar: Längere Aufbewahrung kostet Speicher, stale Daten brauchen eine fachliche Kennzeichnung, und parallele Revalidierungen verlangen zusätzlich Request-Deduplizierung. Eine Alternative ist der Cache deines Frameworks oder einer Query-Bibliothek. Dann konfigurierst du dieselbe Entscheidung, statt sie selbst zu implementieren. Für HTTP-Antworten können passende Server-Header die Arbeit sogar unterhalb von React erledigen.</p>
+
+    <h2>Diagramm</h2>
+    <div class="diagram">
+      <pre class="mermaid">flowchart TD
+  A[Cache-Lesezugriff] --> B{Alter des Eintrags}
+  B -->|frisch| C[Daten sofort]
+  B -->|stale| D[Daten plus Revalidierung]
+  B -->|nicht vorhanden| E[Loading plus Fetch]</pre>
+    </div>
+    <p class="fallback">Falls das Diagramm nicht gerendert wird: Ein Lesezugriff verzweigt anhand des Alters. Frische Daten werden direkt verwendet, stale Daten bleiben sichtbar und lösen eine Revalidierung aus, erst fehlende oder nicht mehr aufbewahrte Daten erzeugen einen echten Loading-Zustand.</p>
+
+    <h2>Fallstricke am Rand</h2>
+    <div class="compact">
+      <p><strong>Uhrquelle:</strong> Für rein prozesslokale Dauern ist eine monotone Uhr robuster; persistierte Zeitpunkte benötigen dagegen eine zwischen Starts vergleichbare Zeitbasis.</p>
+      <p><strong>Sensible Daten:</strong> „Stale anzeigen“ ist eine Produktentscheidung, keine universelle Cache-Regel.</p>
+      <p><strong>Speicherdruck:</strong> Eine Aufbewahrungsfrist ersetzt keine Größenbegrenzung oder LRU-Strategie.</p>
+    </div>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Schreibe in fünf bis zehn Minuten einen Test mit expliziter Uhr: Speichere bei <code>0</code>, lies bei <code>29_000</code>, <code>31_000</code> und <code>301_000</code> Millisekunden. Erwarte nacheinander <code>fresh</code>, <code>stale</code> und <code>miss</code>. Baue danach 800 Millisekunden Netzwerklatenz ein und beobachte in der UI, ob beim stale-Zugriff bestehende Daten sichtbar bleiben. Erst diese Beobachtung begründet eine UX-Aussage.</p>
+
+    <h2>Verwandte Themen</h2>
+    <div class="compact">
+      <p><strong>Request-Deduplizierung:</strong> Mehrere stale Leser sollten nicht automatisch mehrere identische Requests starten.</p>
+      <p><strong>Revalidierungsfehler:</strong> Ein gescheiterter Refresh braucht eine andere Darstellung als ein initialer Ladefehler.</p>
+      <p><strong>Cache-Keys:</strong> Fristen helfen nur, wenn fachlich verschiedene Abfragen nicht denselben Schlüssel teilen.</p>
+      <p><strong>HTTP-Validatoren:</strong> ETag und <code>Last-Modified</code> können die Revalidierung konditional machen.</p>
+    </div>
+
+    <h2>Quellen</h2>
+    <div class="compact">
+      <p><a href="https://www.rfc-editor.org/rfc/rfc9111.html">RFC 9111: HTTP Caching</a> – Frische, Staleness und Validierung.</p>
+      <p><a href="https://www.rfc-editor.org/rfc/rfc5861.html">RFC 5861</a> – <code>stale-while-revalidate</code> und <code>stale-if-error</code>.</p>
+      <p><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Cache-Control">MDN: Cache-Control</a> – praktische Semantik der Cache-Direktiven.</p>
+      <p><a href="https://react.dev/reference/react/useEffect">React: <code>useEffect</code></a> – Cleanup und Grenzen manuellen Datenladens.</p>
+      <p><a href="https://react.dev/versions">React: Versions</a> und <a href="https://github.com/microsoft/TypeScript/releases/tag/v7.0.2">TypeScript 7.0.2 Release</a> – Versionsbezug.</p>
+    </div>
+
+    <hr>
+    <footer class="history">
+      <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 16.12.2026 | Stale ist nicht dasselbe wie gelöscht | Datenzugriff &amp; Frontend-Architektur | Tief;</p>
+      <p>Bereich-Rotation: heute Datenzugriff &amp; Frontend-Architektur → morgen z. B. TypeScript-Typsystem;</p>
+      <p>Unsicher geblieben: nichts.</p>
+    </footer>
+  </article>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</body>
+</html>
