@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ein Conditional Return Type beweist seine Implementierung nicht</title>
+  <meta name="description" content="Warum ein präziser generischer Rückgabetyp falsche Runtime-Zweige verbergen kann und welche APIs die Korrelation wirklich erhalten.">
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f6f3;--paper:#fff;--text:#242424;--muted:#6b6b6b;--line:#deddd9;--accent:#2457c5;--code:#f1f3f5;--note:#f2f5fb}
+    @media(prefers-color-scheme:dark){:root{--bg:#111315;--paper:#181b1f;--text:#eceae5;--muted:#aaa8a2;--line:#34383d;--accent:#8eafff;--code:#22262b;--note:#1d2638}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:Georgia,"Times New Roman",serif;font-size:19px;line-height:1.72}
+    main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 80px}header{margin-bottom:46px}h1{font-family:system-ui,sans-serif;font-size:clamp(2.35rem,7vw,4.4rem);line-height:1.04;letter-spacing:-.045em;margin:0 0 22px}
+    .subtitle{font-size:1.3rem;line-height:1.5;color:var(--muted);margin:0 0 18px}.meta{font:500 .84rem/1.5 system-ui,sans-serif;color:var(--muted);letter-spacing:.02em}
+    h2{font-family:system-ui,sans-serif;font-size:1.65rem;line-height:1.2;letter-spacing:-.02em;margin:54px 0 18px}p{margin:0 0 24px}a{color:var(--accent);text-underline-offset:3px}
+    code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:12px;padding:20px;margin:26px 0;font-size:.82rem;line-height:1.55}pre code{background:none;padding:0}
+    .label{font:600 .76rem/1.4 system-ui,sans-serif;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-bottom:-17px}.note,.fallback{background:var(--note);border-left:4px solid var(--accent);padding:18px 20px;margin:28px 0}.compact p{margin-bottom:13px}.diagram{overflow-x:auto;border:1px solid var(--line);border-radius:12px;padding:18px;margin:26px 0;background:var(--paper)}
+    hr{border:0;border-top:1px solid var(--line);margin:58px 0 28px}.history{font:400 .86rem/1.6 system-ui,sans-serif;color:var(--muted)}.history p{margin:0 0 8px}
+    @media(max-width:600px){main{padding-top:42px}body{font-size:18px}pre{margin-left:-8px;margin-right:-8px;padding:16px}}
+  </style>
+</head>
+<body>
+<main>
+  <article>
+    <header>
+      <h1>Ein Conditional Return Type beweist seine Implementierung nicht</h1>
+      <p class="subtitle">Präzise Typen am Call-Site können einen unbewiesenen Runtime-Zweig verbergen.</p>
+      <p class="meta">TypeScript-Typsystem &amp; API-Modellierung · TypeScript 7.0.2 · Tief · ~8 min</p>
+    </header>
+
+    <p>Ein Datenclient soll für eine einzelne Nutzer-ID ein <code>User</code>-Objekt liefern, für mehrere IDs dagegen <code>User[]</code>. Am Aufrufer wirkt ein Conditional Type ideal: Der Editor kennt ohne Union-Narrowing exakt die erwartete Form. Wenige Wochen später liefert der Einzelaufruf im Produktivsystem dennoch ein Array. Der Compiler hatte die Signatur geprüft – aber nicht die Beziehung zwischen Runtime-Zweig und Rückgabewert.</p>
+
+    <h2>TL;DR</h2>
+    <p>Ein Typ wie <code>T extends string ? User : User[]</code> beschreibt die gewünschte Korrelation für konkrete Aufrufe. Innerhalb der generischen Funktion wird <code>T</code> durch <code>typeof input</code> jedoch nicht automatisch zu genau dem passenden Typargument reduziert. Die üblichen Casts schließen diese Beweislücke nicht, sondern verdecken sie. Wenn die Rückgabeform fachlich verschieden ist, sind getrennte Funktionen meist ehrlicher. Muss es eine Funktion bleiben, transportiere die Variante als discriminated union durch Request und Response.</p>
+
+    <h2>Prerequisites</h2>
+    <p>Du solltest TypeScripts <a href="https://www.typescriptlang.org/docs/handbook/2/conditional-types">Conditional Types</a>, <a href="https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions">discriminated unions</a> und <a href="https://www.typescriptlang.org/docs/handbook/2/functions.html#function-overloads">Function Overloads</a> kennen. Die Beispiele wurden mit TypeScript 7.0.2 unter <code>strict</code> geprüft.</p>
+
+    <h2>Der Aha-Effekt</h2>
+    <p>Der Conditional Type arbeitet auf der Typebene: Setzt der Aufrufer <code>T</code> mit <code>string</code> ein, entsteht <code>User</code>; bei <code>readonly string[]</code> entsteht <code>User[]</code>. Der Funktionskörper wird aber einmal für alle zulässigen Instanziierungen geprüft. Ein Werttest auf <code>input</code> beweist dort nicht allgemein, dass <code>LoadResult&lt;T&gt;</code> im selben Zweig zu <code>User</code> ausgewertet wird.</p>
+    <p>Das Ergebnis ist paradox: TypeScript 7.0.2 weist sogar die fachlich korrekten Rückgaben ohne Assertion mit <code>TS2322</code> zurück. Sobald du jeden Zweig auf <code>LoadResult&lt;T&gt;</code> castest, verschwindet nicht nur dieser Fehler. Auch eine versehentlich vertauschte Rückgabe kompiliert.</p>
+
+    <h2>So macht man es falsch</h2>
+    <p class="label">Lauffähiger Ausschnitt – kompiliert, aber beide Zweige sind vertauscht</p>
+    <pre><code>type User = { id: string; name: string };
+
+const users = new Map([
+  ["u1", { id: "u1", name: "Ada" }],
+]);
+
+async function fetchOne(id: string): Promise&lt;User&gt; {
+  const user = users.get(id);
+  if (!user) throw new Error("User fehlt");
+  return user;
+}
+
+async function fetchMany(ids: readonly string[]): Promise&lt;User[]&gt; {
+  return Promise.all(ids.map(fetchOne));
+}
+
+type LoadResult&lt;T extends string | readonly string[]&gt; =
+  T extends string ? User : User[];
+
+async function load&lt;T extends string | readonly string[]&gt;(
+  input: T,
+): Promise&lt;LoadResult&lt;T&gt;&gt; {
+  if (typeof input === "string") {
+    // Fehler: Der Einzelpfad liefert ein Array. Der Cast verbirgt ihn.
+    return [await fetchOne(input)] as LoadResult&lt;T&gt;;
+  }
+  // Fehler: Der Mehrfachpfad liefert nur das erste Element.
+  return (await fetchMany(input))[0] as LoadResult&lt;T&gt;;
+}
+
+const user = await load("u1"); // statischer Typ: User
+console.log(Array.isArray(user)); // Laufzeit: true</code></pre>
+
+    <h2>Warum ist das falsch?</h2>
+    <p>Die öffentliche Signatur verspricht mehr, als der Funktionskörper beweist. Der Cast ist hier keine harmlose Hilfe für eine offensichtliche Kontrollflussanalyse; er ist die einzige Brücke zwischen zwei getrennten Behauptungen. Verändert jemand einen Zweig, prüft TypeScript nur noch, ob die Assertion syntaktisch zulässig ist.</p>
+    <p>Overloads lösen den Aufruferkomfort, aber nicht vollständig dieses Implementierungsproblem. Ihre Implementation Signature ist laut Handbook von außen unsichtbar und muss mit allen Overloads kompatibel sein. Ein gemeinsamer Rückgabetyp <code>User | User[]</code> kann deshalb ebenfalls eine vertauschte Verzweigung akzeptieren. Tests bleiben nötig, doch eine API kann die Beweisfläche deutlich verkleinern.</p>
+
+    <h2>So macht man es richtig mit Trade-offs</h2>
+    <p>Wenn „eins“ und „viele“ fachlich unterschiedliche Operationen sind, gib ihnen unterschiedliche Namen. Der Compiler prüft dann jede Implementierung direkt gegen eine konkrete Rückgabeform; kein Conditional Type und kein Cast ist nötig.</p>
+    <p class="label">Lauffähiger Ausschnitt – getrennte, beweisbare Verträge</p>
+    <pre><code>async function loadOne(id: string): Promise&lt;User&gt; {
+  return fetchOne(id);
+}
+
+async function loadMany(ids: readonly string[]): Promise&lt;User[]&gt; {
+  return fetchMany(ids);
+}
+
+const one = await loadOne("u1");
+const many = await loadMany(["u1"]);</code></pre>
+    <p>Der Trade-off ist eine größere API-Oberfläche. Dafür sind Namen, Telemetrie und Fehlerpolitik getrennt formulierbar. Muss ein Transportprotokoll zwingend einen Endpunkt behalten, ist eine discriminated union die robustere Alternative: <code>{ kind: "one", id }</code> führt zu <code>{ kind: "one", user }</code>, während der Batch-Zweig eigene Felder trägt. Der Aufrufer muss danach narrowen, aber die Implementierung kann keine falsch markierte Objektform zurückgeben.</p>
+    <p>Conditional Return Types bleiben sinnvoll, wenn du eine bereits sichere Operation typseitig abbildest – etwa bei Deklarationen oder kleinen, zentral getesteten Adaptern. Sie sind kein Ersatz für einen implementierbaren Vertrag.</p>
+
+    <h2>Diagramm</h2>
+    <div class="diagram">
+      <pre class="mermaid">flowchart LR
+  A[Argumenttyp] --> B[Conditional Type]
+  B --> C[Versprochene Form]
+  D[Runtime-Zweig] --> E[Tatsächlicher Wert]</pre>
+    </div>
+    <p class="fallback">Falls das Diagramm nicht gerendert wird: Argumenttyp und Conditional Type bestimmen die versprochene Form am Call-Site. Runtime-Zweig und tatsächlicher Wert entstehen dagegen im Funktionskörper. Ohne einen prüfbaren Vertrag verbindet TypeScript diese beiden Ketten nicht automatisch.</p>
+
+    <h2>Fallstricke am Rand</h2>
+    <div class="compact">
+      <p><strong>Overloads:</strong> Sie verbessern Autocomplete, beweisen aber nicht automatisch die Korrelation jedes Implementierungszweigs.</p>
+      <p><strong>Leere Batches:</strong> Ein Rückgabetyp sagt noch nichts über erlaubte leere Eingaben oder Reihenfolgegarantien.</p>
+      <p><strong>Assertions:</strong> Jede Assertion an einer Generic-Grenze sollte als bewusst übernommene Beweispflicht behandelt werden.</p>
+    </div>
+
+    <h2>Selbst ausprobieren</h2>
+    <p>Kopiere die falsche Variante in ein TypeScript-7.0.2-Projekt mit <code>strict</code>. Entferne beide Assertions: Du erhältst für die Rückgaben <code>TS2322</code>. Stelle danach die Assertions wieder her und vertausche bewusst die Zweige; der Compile-Lauf bleibt grün, während <code>Array.isArray(await load("u1"))</code> <code>true</code> ergibt. Ersetze die Funktion anschließend durch <code>loadOne</code> und <code>loadMany</code>: Eine vertauschte Rückgabe scheitert nun beim Kompilieren.</p>
+
+    <h2>Verwandte Themen</h2>
+    <div class="compact">
+      <p><strong>Discriminated unions:</strong> Sie tragen die Runtime-Variante als überprüfbare Daten statt als generische Annahme.</p>
+      <p><strong>Overload-Auflösung:</strong> Aufrufer sehen Signaturen anders als die Implementierung ihren gemeinsamen Körper.</p>
+      <p><strong>Type Assertions:</strong> Sie sind Vertrauensübergänge und sollten an wenigen, getesteten Grenzen liegen.</p>
+      <p><strong>Runtime-Validierung:</strong> Auch ein korrekt implementierter Client muss externe Antworten weiterhin prüfen.</p>
+    </div>
+
+    <h2>Quellen</h2>
+    <div class="compact">
+      <p><a href="https://www.typescriptlang.org/docs/handbook/2/conditional-types">TypeScript Handbook: Conditional Types</a> – Beziehungen zwischen Eingabe- und Ausgabetypen.</p>
+      <p><a href="https://www.typescriptlang.org/docs/handbook/2/functions.html#function-overloads">TypeScript Handbook: Function Overloads</a> – Sichtbarkeit und Kompatibilität der Implementation Signature.</p>
+      <p><a href="https://www.typescriptlang.org/docs/handbook/release-notes/typescript-4-3.html#contextual-narrowing-for-generics">TypeScript 4.3: Contextual Narrowing for Generics</a> – dokumentierte Grenzen und Verbesserungen generischen Narrowings.</p>
+      <p><a href="https://www.typescriptlang.org/docs/handbook/2/narrowing.html#discriminated-unions">TypeScript Handbook: Discriminated Unions</a> – überprüfbare Varianten über gemeinsame Discriminants.</p>
+      <p><a href="https://github.com/microsoft/TypeScript/releases/tag/v7.0.2">TypeScript 7.0.2 Release</a> – verwendete Compilerversion.</p>
+    </div>
+
+    <hr>
+    <footer class="history">
+      <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 17.12.2026 | Ein Conditional Return Type beweist seine Implementierung nicht | TypeScript-Typsystem &amp; API-Modellierung | Tief;</p>
+      <p>Bereich-Rotation: heute TypeScript-Typsystem &amp; API-Modellierung → morgen z. B. React-Render-Verhalten;</p>
+      <p>Unsicher geblieben: nichts.</p>
+    </footer>
+  </article>
+</main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11.12.2/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "default" });
+</script>
+</body>
+</html>
