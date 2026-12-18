@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ein Render ist noch kein Commit</title>
+  <meta name="description" content="Warum eine Registry-Mutation im React-Render uncommittete UI als sichtbar ausgeben kann und wohin sie stattdessen gehört.">
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f6f2;--paper:#fff;--text:#242424;--muted:#6c6b68;--line:#deddd8;--accent:#315ea8;--code:#f1f3f5;--note:#eef3f9}
+    @media(prefers-color-scheme:dark){:root{--bg:#111315;--paper:#181b1f;--text:#eceae5;--muted:#aaa8a2;--line:#34383d;--accent:#91b6f4;--code:#22262b;--note:#1c2738}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:19px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 64px}
+    h1,h2,.meta,.label,footer{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}h1{font-size:clamp(2.5rem,7vw,4.4rem);line-height:1.04;letter-spacing:-.045em;margin:0 0 20px}h2{font-size:1.65rem;line-height:1.22;letter-spacing:-.02em;margin:52px 0 17px}
+    .subtitle{font-size:1.32rem;line-height:1.48;color:var(--muted);margin:0 0 18px}.meta{font-size:.86rem;line-height:1.5;color:var(--muted);padding-bottom:28px;border-bottom:1px solid var(--line);margin-bottom:34px}p{margin:0 0 23px}a{color:var(--accent);text-underline-offset:3px}
+    code{font:0.87em ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:11px;padding:20px;margin:25px 0;font:14px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}pre code{background:none;padding:0;font-size:inherit}
+    .label{color:var(--muted);font-size:.75rem;font-weight:650;letter-spacing:.08em;text-transform:uppercase;margin-bottom:-16px}.note{background:var(--note);border-left:4px solid var(--accent);padding:17px 20px;margin:28px 0}.compact p{margin-bottom:13px}
+    figure{margin:28px 0;padding:20px;border:1px solid var(--line);border-radius:11px;background:var(--paper);overflow:auto}figcaption{font-size:.92rem;color:var(--muted);margin-top:12px}.fallback{font-size:.92rem;color:var(--muted);margin:12px 0 0}
+    hr{border:0;border-top:1px solid var(--line);margin:56px 0 24px}footer{color:var(--muted);font-size:.84rem;line-height:1.6}footer p{margin:7px 0}@media(max-width:600px){main{padding-top:42px}body{font-size:18px}pre{margin-left:-8px;margin-right:-8px;padding:15px}}
+  </style>
+</head>
+<body>
+<main><article>
+  <header>
+    <h1>Ein Render ist noch kein Commit</h1>
+    <p class="subtitle">Registriere sichtbare UI erst dann außerhalb von React, wenn sie tatsächlich committed wurde.</p>
+    <p class="meta">React-Render-Verhalten · React 19.3 + TypeScript 7.0.2 · Tief · ~8 min</p>
+  </header>
+
+  <p>Eine Analyseoberfläche führt eine globale Registry aller sichtbaren Panels. Die Tastaturnavigation und Telemetrie lesen daraus Titel und IDs. Beim Öffnen eines Reports erscheint zunächst ein Suspense-Fallback, weil der Besitzername noch geladen wird. Trotzdem meldet die Registry den Report bereits als sichtbar. Schlägt das Laden fehl, bleibt sogar ein Panel registriert, das nie auf dem Bildschirm war.</p>
+
+  <h2>TL;DR</h2>
+  <p>Der Aufruf einer Komponente berechnet eine mögliche UI. Erst der Commit macht diese UI sichtbar. Eine Mutation an einer modulweiten Registry während des Renderns überspringt diese Grenze: React kann den Render wiederholen, pausieren oder wegen Suspense verwerfen, die Mutation aber nicht zurücknehmen. Wenn ein Eintrag „ist gemountet“ bedeutet, gehört sein Setup in einen Effect mit symmetrischem Cleanup. Noch besser ist häufig eine deklarative Registry aus Router- oder Layout-Daten, die gar nicht vom Mount-Zeitpunkt abhängt.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest <a href="https://react.dev/learn/render-and-commit">Render und Commit</a>, <a href="https://react.dev/reference/react/Suspense">Suspense</a> sowie <a href="https://react.dev/reference/react/useEffect"><code>useEffect</code></a> kennen. Reacts Regel <a href="https://react.dev/reference/rules/components-and-hooks-must-be-pure">Components and Hooks must be pure</a> verbietet insbesondere Mutationen nichtlokaler Werte im Render. Der Artikel bezieht sich auf React 19.3.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p>„Die Komponentenfunktion lief“ ist keine Lebenszyklusaussage. Rendern erzeugt nur die nächste Beschreibung der UI. React darf diese Arbeit mehrfach ausführen und eine berechnete Variante ignorieren. Strict Mode macht doppelte Aufrufe in der Entwicklung absichtlich sichtbar; Suspense zeigt die wichtigere Produktionsmechanik: Ein Teilbaum kann rendern, ein Kind kann suspendieren, und statt dieses Teilbaums wird der Fallback committed.</p>
+  <p>React kontrolliert seine eigenen State- und DOM-Änderungen bis zum Commit. Eine <code>Map</code> auf Modulebene liegt außerhalb dieses Protokolls. Schreibt der Parent hinein und ein Kind suspendiert danach, existiert der Eintrag bereits, obwohl der Parent nicht committed wurde. Das ist keine Cache-Frage, sondern eine falsche Semantik: Die Registry behauptet Sichtbarkeit, obwohl sie nur einen Renderversuch beobachtet hat.</p>
+
+  <h2>So macht man es falsch</h2>
+  <p class="label">Lauffähiger Ausschnitt – Registry wird im Render verändert</p>
+  <pre><code>import { Suspense } from "react";
+
+type Panel = { id: string; title: string };
+const visiblePanels = new Map&lt;string, Panel&gt;();
+
+const pendingOwner = new Promise&lt;never&gt;(() =&gt; {});
+function OwnerName(): never {
+  throw pendingOwner; // vereinfacht: ein Data-Reader suspendiert
+}
+
+function ReportPanel({ panel }: { panel: Panel }) {
+  visiblePanels.set(panel.id, panel); // falsch: läuft vor dem Commit
+
+  return &lt;section&gt;
+    &lt;h2&gt;{panel.title}&lt;/h2&gt;
+    &lt;OwnerName /&gt;
+  &lt;/section&gt;;
+}
+
+export function App() {
+  return &lt;Suspense fallback={&lt;p&gt;Report wird geladen …&lt;/p&gt;}&gt;
+    &lt;ReportPanel panel={{ id: "r-42", title: "Umsatz" }} /&gt;
+  &lt;/Suspense&gt;;
+}</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p><code>ReportPanel</code> schreibt zuerst in die Registry. Danach wirft <code>OwnerName</code> ein Promise; React zeigt den Fallback. Im DOM steht „Report wird geladen …“, während <code>visiblePanels.has("r-42")</code> bereits <code>true</code> ergibt. Scheitert der Render endgültig oder wird durch eine neuere Navigation ersetzt, gibt es keinen Cleanup für den Geistereintrag.</p>
+  <p><code>useMemo</code> repariert das nicht. Seine Berechnung läuft ebenfalls während des Renderns, und React dokumentiert den Cache ausdrücklich als Performanceoptimierung statt semantischer Garantie. Eine Mutation darin bleibt eine Mutation außerhalb von React. Strict Mode ist ebenfalls nicht die Ursache; sein zusätzlicher Entwicklungs-Render macht einen Fehler sichtbar, der durch unterbrochene oder verworfene Arbeit auch im Produktionsmodell relevant ist.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p class="label">Lauffähiger Ausschnitt – Registrierung folgt dem Commit</p>
+  <pre><code>import { Suspense, useEffect } from "react";
+
+type Panel = { id: string; title: string };
+const visiblePanels = new Map&lt;string, Panel&gt;();
+const pendingOwner = new Promise&lt;never&gt;(() =&gt; {});
+
+function OwnerName(): never {
+  throw pendingOwner;
+}
+
+function ReportPanel({ panel }: { panel: Panel }) {
+  useEffect(() =&gt; {
+    const entry = { id: panel.id, title: panel.title };
+    visiblePanels.set(entry.id, entry);
+    return () =&gt; visiblePanels.delete(panel.id);
+  }, [panel.id, panel.title]);
+
+  return &lt;section&gt;
+    &lt;h2&gt;{panel.title}&lt;/h2&gt;
+    &lt;OwnerName /&gt;
+  &lt;/section&gt;;
+}
+
+export function App() {
+  return &lt;Suspense fallback={&lt;p&gt;Report wird geladen …&lt;/p&gt;}&gt;
+    &lt;ReportPanel panel={{ id: "r-42", title: "Umsatz" }} /&gt;
+  &lt;/Suspense&gt;;
+}</code></pre>
+  <p>Der Effect läuft erst nach einem Commit. Solange der Fallback sichtbar ist, bleibt der Report unregistriert; beim Unmount entfernt das Cleanup den Eintrag. Der Trade-off ist eine bewusste Verzögerung: Andere Effects sehen die Registrierung nicht während des Renderns. Muss React selbst auf Registry-Änderungen reagieren, braucht die Registry zusätzlich ein sauberes External-Store-Protokoll, typischerweise über <code>useSyncExternalStore</code>.</p>
+  <p>Eine oft bessere Alternative verschiebt nicht nur die Mutation, sondern entfernt sie. Wenn Navigation oder Shortcuts die möglichen Panels statt der tatsächlich gemounteten Panels benötigen, definiere die Metadaten in der Route oder im Layout und leite die Liste deklarativ daraus ab. Ein Effect ist passend für „ist committed“; Routendaten sind passend für „kann angezeigt werden“. Diese Begriffe solltest du nicht in derselben Registry vermischen.</p>
+
+  <h2>Diagramm</h2>
+  <figure>
+    <pre class="mermaid">flowchart TD
+  A["Renderversuch"] -- "Kind suspendiert" --&gt; B["Fallback wird committed"]
+  A -- "Mutation im Render" --&gt; C["Geistereintrag"]
+  B -- "später erfolgreich" --&gt; D["Panel wird committed"]
+  D -- "Effect setup" --&gt; E["Registry-Eintrag"]</pre>
+    <figcaption>Die Registry darf dem Commit folgen, nicht dem Renderversuch.</figcaption>
+    <p class="fallback">Textfallback: Suspendiert ein Kind, wird zunächst nur der Fallback committed. Eine Render-Mutation erzeugt trotzdem sofort einen Geistereintrag. Die Effect-Variante registriert das Panel erst nach seinem erfolgreichen Commit.</p>
+  </figure>
+
+  <h2>Fallstricke am Rand</h2>
+  <div class="compact">
+    <p><strong>Effect-Cleanup:</strong> Setup und Cleanup müssen dieselbe ID bearbeiten und wiederholbar sein; Strict Mode prüft diese Symmetrie zusätzlich.</p>
+    <p><strong>Deterministische Memoisierung:</strong> Ein rein interner, unveränderlicher Berechnungscache kann vertretbar sein, solange sein Inhalt keine UI-Lebenszyklusaussage trägt und keine Abonnenten benachrichtigt.</p>
+    <p><strong>SSR:</strong> Modulweite Registries können Requests teilen. Request-lokale Ownership ist dann unabhängig von Reacts Commit-Grenze erforderlich.</p>
+  </div>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Rendere die falsche Variante unter <code>Suspense</code>, lasse <code>OwnerName</code> dauerhaft ein Promise werfen und prüfe nach fünf Minuten DOM und Registry. Erwartung: Der Fallback ist sichtbar, die Registry enthält trotzdem <code>r-42</code>. Verschiebe den Schreibzugriff in den Effect; nun bleibt sie leer. Löse anschließend das Promise auf: Erst wenn der Report committed wurde, erscheint der Eintrag. Aktiviere Strict Mode und protokolliere Setup sowie Cleanup, um ihre Symmetrie zu kontrollieren.</p>
+
+  <h2>Verwandte Themen</h2>
+  <div class="compact">
+    <p><strong><code>useSyncExternalStore</code>:</strong> definiert, wie React konsistente Snapshots eines externen Stores liest.</p>
+    <p><strong>Suspense-Datenzugriff:</strong> trennt einen begonnenen Render von der tatsächlich veröffentlichten UI.</p>
+    <p><strong>Effect-Cleanup:</strong> modelliert die Lebenszeit externer Ressourcen entlang erfolgreicher Commits.</p>
+    <p><strong>Router-Metadaten:</strong> ersetzen imperatives Registrieren, wenn die Information zur Navigation statt zur Instanz gehört.</p>
+  </div>
+
+  <h2>Quellen</h2>
+  <div class="compact">
+    <p><a href="https://react.dev/reference/rules/components-and-hooks-must-be-pure">React: Components and Hooks must be pure</a> – keine nichtlokalen Mutationen im Render.</p>
+    <p><a href="https://react.dev/learn/render-and-commit">React: Render and Commit</a> – Renderberechnung und DOM-Commit als getrennte Phasen.</p>
+    <p><a href="https://react.dev/reference/react/StrictMode">React: <code>&lt;StrictMode&gt;</code></a> – zusätzliche Entwicklungs-Render und Effect-Prüfungen.</p>
+    <p><a href="https://react.dev/reference/react/useMemo">React: <code>useMemo</code></a> – Performanceoptimierung ohne semantische Garantie.</p>
+    <p><a href="https://react.dev/versions">React: Versions</a> – React 19.3 als aktueller Versionsbezug.</p>
+    <p><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage</a> – dokumentierte ESM-CDN-Einbindung.</p>
+  </div>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 18.12.2026 | Ein Render ist noch kein Commit | React-Render-Verhalten | Tief;</p>
+    <p>Bereich-Rotation: heute React-Render-Verhalten → morgen z. B. Datenzugriff &amp; Race Conditions;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</article></main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"default",securityLevel:"strict"});
+</script>
+</body>
+</html>
