@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Eine Blob-URL braucht einen Besitzer</title>
+  <meta name="description" content="Warum URL.createObjectURL in React einen expliziten Lebenszyklus braucht und wie ein Effect Erzeugung und Freigabe koppelt.">
+  <style>
+    :root{color-scheme:light dark;--bg:#f7f6f2;--paper:#fff;--text:#242424;--muted:#6c6b68;--line:#deddd8;--accent:#315ea8;--code:#f1f3f5;--note:#eef3f9}
+    @media(prefers-color-scheme:dark){:root{--bg:#111315;--paper:#181b1f;--text:#eceae5;--muted:#aaa8a2;--line:#34383d;--accent:#91b6f4;--code:#22262b;--note:#1c2738}}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:19px/1.72 Georgia,"Times New Roman",serif}main{width:min(760px,calc(100% - 32px));margin:0 auto;padding:72px 0 64px}
+    h1,h2,.meta,.label,footer{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}h1{font-size:clamp(2.5rem,7vw,4.4rem);line-height:1.04;letter-spacing:-.045em;margin:0 0 20px}h2{font-size:1.65rem;line-height:1.22;letter-spacing:-.02em;margin:52px 0 17px}
+    .subtitle{font-size:1.32rem;line-height:1.48;color:var(--muted);margin:0 0 18px}.meta{font-size:.86rem;line-height:1.5;color:var(--muted);padding-bottom:28px;border-bottom:1px solid var(--line);margin-bottom:34px}p{margin:0 0 23px}a{color:var(--accent);text-underline-offset:3px}
+    code{font:.87em ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--code);padding:.12em .3em;border-radius:4px}pre{overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:11px;padding:20px;margin:25px 0;font:14px/1.58 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2}pre code{background:none;padding:0;font-size:inherit}
+    .label{color:var(--muted);font-size:.75rem;font-weight:650;letter-spacing:.08em;text-transform:uppercase;margin-bottom:-16px}.note{background:var(--note);border-left:4px solid var(--accent);padding:17px 20px;margin:28px 0}.compact p{margin-bottom:13px}
+    figure{margin:28px 0;padding:20px;border:1px solid var(--line);border-radius:11px;background:var(--paper);overflow:auto}figcaption,.fallback{font-size:.92rem;color:var(--muted);margin-top:12px}.fallback{margin-bottom:0}
+    hr{border:0;border-top:1px solid var(--line);margin:56px 0 24px}footer{color:var(--muted);font-size:.84rem;line-height:1.6}footer p{margin:7px 0}@media(max-width:600px){main{padding-top:42px}body{font-size:18px}pre{margin-left:-8px;margin-right:-8px;padding:15px}}
+  </style>
+</head>
+<body>
+<main><article>
+  <header>
+    <h1>Eine Blob-URL braucht einen Besitzer</h1>
+    <p class="subtitle">Ein Vorschaubild ist nicht fertig modelliert, solange niemand seine Browser-Ressource freigibt.</p>
+    <p class="meta">Datenzugriff &amp; Ressourcenlebenszyklus · React 19.3 + TypeScript 7.0.2 / File API · Tief · ~8 min</p>
+  </header>
+
+  <p>Ein Upload-Dialog zeigt sofort eine Vorschau der ausgewählten 18-MB-Datei. Beim Zuschneiden rendert die Komponente häufig neu. Nach mehreren Bildern wächst der Speicherverbrauch, obwohl im Dialog immer nur eine Vorschau sichtbar ist. Der verdächtige Code wirkt harmlos: <code>URL.createObjectURL(file)</code> liefert schließlich nur einen String. Tatsächlich erzeugt jeder Aufruf einen neuen Handle auf dieselben Bytes.</p>
+
+  <h2>TL;DR</h2>
+  <p>Eine <code>blob:</code>-URL ist ein explizit verwalteter Browser-Handle. Jeder Aufruf von <code>createObjectURL</code> erzeugt eine eigene URL und hält das zugrunde liegende Objekt erreichbar, bis du diese URL widerrufst oder das Dokument entladen wird. Erzeuge sie deshalb nicht im Renderpfad. Koppel Erzeugung und <code>revokeObjectURL</code> in einem Effect an exakt die Lebenszeit des konsumierenden <code>Blob</code>. Für Downloads, Medien und geteilte Caches kann eine andere Ownership-Grenze nötig sein; entscheidend ist ein eindeutiger Besitzer.</p>
+
+  <h2>Prerequisites</h2>
+  <p>Du solltest Reacts <a href="https://react.dev/reference/react/useEffect">Effect- und Cleanup-Modell</a>, die Regel <a href="https://react.dev/reference/rules/components-and-hooks-must-be-pure">Side Effects außerhalb des Renderns</a> sowie MDNs Dokumentation zu <a href="https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static"><code>URL.createObjectURL()</code></a> und <a href="https://developer.mozilla.org/en-US/docs/Web/API/URL/revokeObjectURL_static"><code>URL.revokeObjectURL()</code></a> kennen. Die Beispiele wurden mit React 19.3 und TypeScript 7.0.2 unter <code>strict</code> geprüft.</p>
+
+  <h2>Der Aha-Effekt</h2>
+  <p>Der Rückgabewert sieht wie ein gewöhnlicher String aus, besitzt aber Ressourcensemantik. MDN beschreibt <code>blob:</code>-URLs als opake Identifikatoren: Jede Erzeugung liefert eine neue URL, selbst für dasselbe Objekt. Solange mindestens eine davon aktiv ist, kann das zugrunde liegende <code>Blob</code> nicht freigegeben werden. JavaScripts Garbage Collector sieht diese Lebenszeit nicht als normale Objekt-Referenz in deinem Komponentenbaum.</p>
+  <p>Daraus folgt die Designfrage: Wer entscheidet, wann die Vorschau nicht mehr zugänglich ist? Bei einer einzelnen React-Komponente ist die Antwort meist deren Effect. Sein Setup erzeugt den Handle für den aktuellen <code>Blob</code>; sein Cleanup widerruft genau diesen Handle, bevor ein anderer Blob übernommen oder die Komponente entfernt wird. Strict Mode darf dieses Paar zusätzlich testen, ohne einen dauerhaften Handle zu hinterlassen.</p>
+
+  <h2>So macht man es falsch</h2>
+  <p class="label">Lauffähiger Ausschnitt – bei jedem Render entsteht eine neue URL</p>
+  <pre><code>import { useState } from "react";
+
+type Props = { file: File };
+
+export function ImagePreview({ file }: Props) {
+  const [caption, setCaption] = useState("");
+  const previewUrl = URL.createObjectURL(file);
+
+  return &lt;figure&gt;
+    &lt;img src={previewUrl} alt="Vorschau der ausgewählten Datei" /&gt;
+    &lt;input
+      value={caption}
+      onChange={event =&gt; setCaption(event.target.value)}
+      aria-label="Bildunterschrift"
+    /&gt;
+  &lt;/figure&gt;;
+}</code></pre>
+
+  <h2>Warum ist das falsch?</h2>
+  <p>Jeder Tastendruck ändert <code>caption</code> und rendert erneut. Dadurch entsteht eine neue Objekt-URL, während keine frühere widerrufen wird. In Strict Mode können zusätzliche Entwicklungs-Render den Fehler schneller sichtbar machen, sie verursachen ihn aber nicht. Auch <code>useMemo</code> ist keine Ownership-Lösung: Seine Berechnung läuft im Renderpfad, und React garantiert den Memo-Cache nicht als semantischen Lebenszyklus.</p>
+  <p>Das Gegenextrem ist ebenfalls falsch: Die URL direkt nach dem <code>load</code>-Event des Bildes zu widerrufen, kann Nutzeraktionen wie „Bild in neuem Tab öffnen“ oder Speichern unbrauchbar machen. MDN empfiehlt die Freigabe erst, wenn die Ressource für den Nutzer nicht mehr zugänglich ist. Die passende Grenze ist daher weder „irgendwann“ noch „sofort geladen“, sondern die Lebenszeit des Consumers.</p>
+
+  <h2>So macht man es richtig mit Trade-offs</h2>
+  <p class="label">Lauffähiger Ausschnitt – ein Hook besitzt Setup und Cleanup</p>
+  <pre><code>import { useEffect, useState } from "react";
+
+type ObjectUrlEntry = { source: Blob; url: string };
+
+function useObjectUrl(source: Blob | null): string | null {
+  const [entry, setEntry] = useState&lt;ObjectUrlEntry | null&gt;(null);
+
+  useEffect(() =&gt; {
+    if (source === null) {
+      setEntry(null);
+      return;
+    }
+
+    const url = URL.createObjectURL(source);
+    setEntry({ source, url });
+
+    return () =&gt; URL.revokeObjectURL(url);
+  }, [source]);
+
+  return entry?.source === source ? entry.url : null;
+}
+
+export function ImagePreview({ file }: { file: File }) {
+  const previewUrl = useObjectUrl(file);
+
+  return previewUrl === null
+    ? &lt;p&gt;Vorschau wird vorbereitet …&lt;/p&gt;
+    : &lt;img src={previewUrl} alt="Vorschau der ausgewählten Datei" /&gt;;
+}</code></pre>
+  <p>Die zusätzliche Prüfung <code>entry.source === source</code> verhindert, dass beim Prop-Wechsel noch die alte URL zusammen mit neuen Dateimetadaten gerendert wird. Der Preis ist ein kurzer Zustand ohne Vorschau, weil Effects erst nach dem Commit laufen. Für lokale Bilder ist das meist ehrlicher als ein falsches Bild; falls der Übergang sichtbar stört, kannst du den Preview-Teilbaum per stabilem Key austauschen oder die alte Vorschau bewusst bis zur neuen Bereitschaft weiterführen.</p>
+  <p>Eine Alternative ist <code>FileReader.readAsDataURL()</code>. Dann gibt es keinen zu widerrufenden Handle, aber die Bytes werden in eine Data-URL kopiert und sind Teil des Strings. Für persistente oder zwischen Komponenten geteilte Vorschauen ist oft ein Cache mit Referenzzählung oder eine Server-URL geeigneter. Ein Effect pro Consumer reicht nur, wenn genau dieser Consumer die URL besitzt.</p>
+
+  <h2>Diagramm</h2>
+  <figure>
+    <pre class="mermaid">flowchart TD
+  A["Blob A committed"] -- "Effect setup" --&gt; B["URL A aktiv"]
+  B -- "Blob B oder Unmount" --&gt; C["Cleanup widerruft URL A"]
+  C -- "neues Setup" --&gt; D["URL B aktiv"]</pre>
+    <figcaption>Setup und Cleanup bilden einen Besitzzyklus: Zu jedem aktiven Consumer gehört höchstens eine aktive Objekt-URL.</figcaption>
+    <p class="fallback">Textfallback: Nach dem Commit von Blob A erzeugt der Effect URL A. Beim Wechsel zu Blob B oder beim Unmount widerruft das Cleanup URL A; erst das neue Setup erzeugt URL B.</p>
+  </figure>
+
+  <h2>Fallstricke am Rand</h2>
+  <div class="compact">
+    <p><strong>Geteilte URLs:</strong> Widerrufe keinen Handle, den ein anderer Consumer noch verwendet; zentralisiere dann Ownership und Referenzzählung.</p>
+    <p><strong>Downloads:</strong> Ein programmatisch geklickter Download-Link kann eine andere sichere Freigabegrenze benötigen als ein eingeblendetes Bild.</p>
+    <p><strong>Service Worker:</strong> <code>createObjectURL</code> ist dort laut MDN wegen der problematischen Lebenszeit nicht verfügbar.</p>
+  </div>
+
+  <h2>Selbst ausprobieren</h2>
+  <p>Ersetze <code>URL.createObjectURL</code> und <code>revokeObjectURL</code> für zehn Minuten durch Spies mit einer Menge aktiver URLs. Rendere dieselbe Datei mehrfach, wechsle danach die Datei und unmounte die Komponente. Erwartung bei der fehlerhaften Variante: Die Menge wächst und wird nie leer. Beim Hook darf nach jedem Commit genau eine URL aktiv sein; nach dem Wechsel ist die alte widerrufen, nach dem Unmount ist die Menge leer. Aktiviere Strict Mode und prüfe denselben Invariant erneut.</p>
+
+  <h2>Verwandte Themen</h2>
+  <div class="compact">
+    <p><strong>Effect-Symmetrie:</strong> Jede erworbene Browser-Ressource braucht das spiegelbildliche Cleanup.</p>
+    <p><strong>Cache-Ownership:</strong> Geteilte Ressourcen benötigen eine andere Lebenszeit als einzelne Komponenten.</p>
+    <p><strong>FileReader und Streams:</strong> alternative Datenpfade besitzen andere Speicher- und Abbruchsemantiken.</p>
+    <p><strong>Strict Mode:</strong> macht asymmetrisches Setup und Cleanup in der Entwicklung gezielt sichtbar.</p>
+  </div>
+
+  <h2>Quellen</h2>
+  <div class="compact">
+    <p><a href="https://developer.mozilla.org/en-US/docs/Web/URI/Reference/Schemes/blob">MDN: Blob URLs</a> – Identität, Speicherverwaltung und zu frühes Widerrufen.</p>
+    <p><a href="https://developer.mozilla.org/en-US/docs/Web/API/URL/createObjectURL_static">MDN: <code>URL.createObjectURL()</code></a> – Erzeugung und Plattformgrenzen.</p>
+    <p><a href="https://developer.mozilla.org/en-US/docs/Web/API/URL/revokeObjectURL_static">MDN: <code>URL.revokeObjectURL()</code></a> – explizite Freigabe.</p>
+    <p><a href="https://react.dev/reference/react/useEffect">React: <code>useEffect</code></a> – Setup, Cleanup und externe Systeme.</p>
+    <p><a href="https://react.dev/reference/rules/components-and-hooks-must-be-pure">React: Components and Hooks must be pure</a> – Seiteneffekte außerhalb des Renderns.</p>
+    <p><a href="https://react.dev/versions">React: Versions</a> – React 19.3 als aktueller Versionsbezug.</p>
+    <p><a href="https://mermaid.js.org/config/usage.html">Mermaid: Usage</a> – dokumentierte ESM-CDN-Einbindung.</p>
+  </div>
+
+  <hr>
+  <footer>
+    <p>Für deine Verlaufsliste (sichere diese Zeile selbst, z. B. in einer Notiz oder Projekt-Wissensdatei): 19.12.2026 | Eine Blob-URL braucht einen Besitzer | Datenzugriff &amp; Ressourcenlebenszyklus | Tief;</p>
+    <p>Bereich-Rotation: heute Datenzugriff &amp; Ressourcenlebenszyklus → morgen z. B. TypeScript-Typsystem;</p>
+    <p>Unsicher geblieben: nichts.</p>
+  </footer>
+</article></main>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@12.4.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,theme:matchMedia("(prefers-color-scheme: dark)").matches?"dark":"default",securityLevel:"strict"});
+</script>
+</body>
+</html>
